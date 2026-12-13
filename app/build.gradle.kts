@@ -1,0 +1,46 @@
+plugins {
+    id("com.android.application")
+}
+
+// Версия и подпись приходят из workflow (docs/ANDROID_BUILD.md).
+val sgVersionCode: Int = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+val sgVersionName: String = (project.findProperty("versionName") as String?) ?: "0.0.0"
+val sgKeystoreFile: String? = System.getenv("KEYSTORE_FILE")
+
+android {
+    namespace = "com.swipeglide"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.swipeglide"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = sgVersionCode
+        versionName = sgVersionName
+    }
+
+    signingConfigs {
+        if (sgKeystoreFile != null) {
+            create("release") {
+                storeFile = file(sgKeystoreFile)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            if (sgKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
