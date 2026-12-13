@@ -1,4 +1,5 @@
 package com.swipeglide
+// Версия: 1.1 (13.12)
 
 import android.content.Context
 import android.graphics.Canvas
@@ -7,6 +8,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 
 /**
  * Оболочка над Rust: отдаёт касания и Canvas в libswipeglide.so.
@@ -26,14 +28,59 @@ class KeyboardView(context: Context, service: SwipeGlideService) : View(context)
 
         // Android 15+: окно клавиатуры рисуется под навигационной панелью.
         setOnApplyWindowInsetsListener { _, insets ->
-            val bottom = if (Build.VERSION.SDK_INT >= 30) {
-                insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            val fromInsets = if (Build.VERSION.SDK_INT >= 30) {
+                maxOf(
+                    insets.getInsets(WindowInsets.Type.navigationBars()).bottom,
+                    insets.getInsets(WindowInsets.Type.systemBars()).bottom,
+                    insets.getInsets(WindowInsets.Type.tappableElement()).bottom,
+                )
             } else {
                 0
             }
-            if (Native.setInset(bottom)) requestLayout()
+            applyInset(fromInsets)
             insets
         }
+    }
+
+    /**
+     * Отступ снизу под навигационную панель. Окно клавиатуры не всегда получает инсеты
+     * (их забирает оболочка InputMethodService), поэтому на Android 15+ высота панели
+     * берётся и напрямую у системы; в расчёт идёт большее значение.
+     */
+    private fun applyInset(fromInsets: Int) {
+        var bottom = fromInsets
+        if (Build.VERSION.SDK_INT >= 35) bottom = maxOf(bottom, systemNavBarHeight())
+        if (Native.setInset(bottom)) requestLayout()
+    }
+
+    /** Повторно вычислить отступ (при показе клавиатуры, повороте, смене режима навигации). */
+    fun refreshInset() {
+        val fromInsets = if (Build.VERSION.SDK_INT >= 30) {
+            rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
+        } else {
+            0
+        }
+        applyInset(fromInsets)
+        requestApplyInsets()
+    }
+
+    private fun systemNavBarHeight(): Int {
+        val fromMetrics = runCatching {
+            val wm = context.getSystemService(WindowManager::class.java)
+            wm.currentWindowMetrics.windowInsets
+                .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+        }.getOrDefault(0)
+        if (fromMetrics > 0) return fromMetrics
+
+        // Запасной путь: размеры из ресурсов системы (кнопки или жесты).
+        return runCatching {
+            val res = resources
+            val modeId = res.getIdentifier("config_navBarInteractionMode", "integer", "android")
+            val gestural = modeId != 0 && res.getInteger(modeId) == 2
+            val name = if (gestural) "navigation_bar_gesture_height" else "navigation_bar_height"
+            val id = res.getIdentifier(name, "dimen", "android")
+            if (id != 0) res.getDimensionPixelSize(id) else 0
+        }.getOrDefault(0)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -42,7 +89,7 @@ class KeyboardView(context: Context, service: SwipeGlideService) : View(context)
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        requestApplyInsets()
+        refreshInset()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

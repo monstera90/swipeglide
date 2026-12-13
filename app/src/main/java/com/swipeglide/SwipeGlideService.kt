@@ -1,4 +1,5 @@
 package com.swipeglide
+// Версия: 1.1 (13.12)
 
 import android.inputmethodservice.InputMethodService
 import android.os.Build
@@ -24,6 +25,7 @@ class SwipeGlideService : InputMethodService() {
         super.onStartInputView(info, restarting)
         // Без информации о поле Enter всегда вставляет перевод строки.
         Native.reset(info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION)
+        keyboard?.refreshInset()
         keyboard?.invalidate()
         lightNavIconsOff()
     }
