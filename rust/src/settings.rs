@@ -8,6 +8,9 @@ use jni::JNIEnv;
 
 const ID_ENABLE: i32 = 1001;
 const ID_CHOOSE: i32 = 1002;
+const ID_UPDATE: i32 = 1003;
+/// TextView со статусом обновления: Kotlin (Updater) находит его по этому id.
+const ID_UPDATE_STATUS: i32 = 1004;
 
 const INTRO: &str = "SwipeGlide — клавиатура (каркас).\n\n\
 1. Включите её в настройках.\n\
@@ -107,6 +110,15 @@ pub fn build(env: &mut JNIEnv, activity: &JObject) -> JResult<()> {
 
     add_button(env, &column, activity, ID_ENABLE, "1. Включить клавиатуру")?;
     add_button(env, &column, activity, ID_CHOOSE, "2. Выбрать SwipeGlide")?;
+    add_button(env, &column, activity, ID_UPDATE, "Проверить обновления")?;
+
+    let status = env.new_object(
+        "android/widget/TextView",
+        "(Landroid/content/Context;)V",
+        &[JValue::Object(activity)],
+    )?;
+    env.call_method(&status, "setId", "(I)V", &[JValue::Int(ID_UPDATE_STATUS)])?;
+    add_view(env, &column, &status)?;
 
     let field = env.new_object(
         "android/widget/EditText",
@@ -167,6 +179,10 @@ pub fn click(env: &mut JNIEnv, activity: &JObject, id: i32) -> JResult<()> {
                 )?
                 .l()?;
             env.call_method(&imm, "showInputMethodPicker", "()V", &[])?;
+        }
+        ID_UPDATE => {
+            // Вся работа с сетью и установщиком — в Kotlin (Updater.kt): нужны Android API.
+            env.call_method(activity, "checkForUpdate", "()V", &[])?;
         }
         _ => {}
     }

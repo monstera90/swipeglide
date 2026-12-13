@@ -6,6 +6,8 @@ plugins {
 val sgVersionCode: Int = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
 val sgVersionName: String = (project.findProperty("versionName") as String?) ?: "0.0.0"
 val sgKeystoreFile: String? = System.getenv("KEYSTORE_FILE")
+// Репозиторий для самообновления («владелец/имя»): передаёт workflow, локально можно не задавать.
+val sgGithubRepo: String = ((project.findProperty("githubRepo") as String?) ?: "").replace("\"", "")
 
 android {
     namespace = "com.swipeglide"
@@ -17,6 +19,11 @@ android {
         targetSdk = 36
         versionCode = sgVersionCode
         versionName = sgVersionName
+        buildConfigField("String", "GITHUB_REPO", "\"$sgGithubRepo\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {

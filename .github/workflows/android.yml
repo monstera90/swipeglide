@@ -1,5 +1,6 @@
 name: Android APK
-# Версия: 1.1 (13.12) — сборка подписанного APK клавиатуры SwipeGlide.
+# Версия: 1.2 (13.12) — сборка подписанного APK клавиатуры SwipeGlide.
+# Адрес репозитория вшивается в APK (-PgithubRepo): по нему приложение само находит новый релиз.
 # Вся логика клавиатуры написана на Rust (папка rust/): сначала cargo-ndk собирает libswipeglide.so
 # под arm64-v8a, armeabi-v7a и x86_64, затем Gradle упаковывает её в APK вместе с Kotlin-оболочками.
 
@@ -140,7 +141,8 @@ jobs:
           fi
           $CMD --no-daemon :app:assembleRelease \
             -PversionCode=${{ github.run_number }} \
-            -PversionName=${{ steps.prep.outputs.version_name }}
+            -PversionName=${{ steps.prep.outputs.version_name }} \
+            -PgithubRepo=${{ github.repository }}
 
       - name: Проверить подпись и подготовить файл
         id: apk
