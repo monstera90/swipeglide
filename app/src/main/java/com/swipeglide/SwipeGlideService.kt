@@ -1,7 +1,8 @@
 package com.swipeglide
-// Версия: 1.1 (13.12)
+// Версия: 1.2 (13.12)
 
 import android.inputmethodservice.InputMethodService
+import android.graphics.Color
 import android.os.Build
 import android.view.View
 import android.view.WindowInsetsController
@@ -15,6 +16,11 @@ class SwipeGlideService : InputMethodService() {
 
     private var keyboard: KeyboardView? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        navBarDark()
+    }
+
     override fun onCreateInputView(): View {
         val view = KeyboardView(this, this)
         keyboard = view
@@ -27,7 +33,19 @@ class SwipeGlideService : InputMethodService() {
         Native.reset(info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION)
         keyboard?.refreshInset()
         keyboard?.invalidate()
+        navBarDark()
         lightNavIconsOff()
+    }
+
+    // Нижняя навигационная панель того же цвета, что и клавиатура (COLOR_BG в rust/src/keyboard.rs).
+    @Suppress("DEPRECATION")
+    private fun navBarDark() {
+        runCatching {
+            val w = window?.window ?: return
+            w.navigationBarColor = NAV_BAR_COLOR
+            if (Build.VERSION.SDK_INT >= 28) w.navigationBarDividerColor = NAV_BAR_COLOR
+            if (Build.VERSION.SDK_INT >= 29) w.isNavigationBarContrastEnforced = false
+        }
     }
 
     // Тёмный фон клавиатуры: иконки навигационной панели должны быть светлыми.
@@ -56,5 +74,9 @@ class SwipeGlideService : InputMethodService() {
 
     fun editorAction(action: Int) {
         currentInputConnection?.performEditorAction(action)
+    }
+
+    private companion object {
+        val NAV_BAR_COLOR: Int = Color.parseColor("#202124")
     }
 }
