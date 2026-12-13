@@ -1,5 +1,7 @@
 name: Android APK
-# Версия: 1.0 (12.12) — сборка подписанного APK клавиатуры SwipeGlide.
+# Версия: 1.1 (13.12) — сборка подписанного APK клавиатуры SwipeGlide.
+# Вся логика клавиатуры написана на Rust (папка rust/): сначала cargo-ndk собирает libswipeglide.so
+# под arm64-v8a, armeabi-v7a и x86_64, затем Gradle упаковывает её в APK вместе с Kotlin-оболочками.
 
 # Запуск: пуш в main (в том числе коммит fixit.zip из приложения), тег v* или вручную (Actions → Android APK → Run workflow).
 # Пуш, где изменились только .md-файлы, сборку не запускает.
@@ -94,6 +96,27 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         if: steps.prep.outputs.wrapper == 'true'
+
+      - name: Установить Rust и цели Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Собрать нативную библиотеку (Rust)
+        run: |
+          if [ ! -f rust/Cargo.toml ]; then
+            echo "::error::Не найден rust/Cargo.toml: исходники клавиатуры на Rust отсутствуют."
+            exit 1
+          fi
+          cargo install cargo-ndk --locked
+          OUT="$GITHUB_WORKSPACE/${{ steps.prep.outputs.dir }}/app/src/main/jniLibs"
+          cd rust
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "$OUT" build --release
+          ls -l "$OUT"/*/
 
       - name: Декодировать keystore
         env:

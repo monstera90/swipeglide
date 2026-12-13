@@ -1,0 +1,20 @@
+[package]
+name = "swipeglide"
+version = "0.1.0"
+edition = "2021"
+description = "SwipeGlide: Android-клавиатура, вся логика на Rust"
+publish = false
+
+[lib]
+# cdylib -> libswipeglide.so (грузится из Kotlin: System.loadLibrary("swipeglide")),
+# rlib -> чтобы работал `cargo test` на обычном компьютере.
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,6 +1,6 @@
 # Сборка APK клавиатуры SwipeGlide (GitHub Actions)
 
-Версия: 1.0 (12.12)
+Версия: 1.1 (13.12)
 
 ## Секреты репозитория
 Settings → Secrets and variables → Actions → New repository secret. Секреты у каждого репозитория свои: из bible-tracker они не переносятся.
@@ -48,3 +48,15 @@ android {
 `https://github.com/<owner>/<repo>/releases/latest/download/SwipeGlide.apk`
 
 Версия: файл `VERSION` в корне (например `1.0`) + номер запуска.
+
+## Rust-часть
+Вся логика клавиатуры (раскладка, касания, Shift, повтор Backspace, отрисовка, экран-помощник) написана на Rust: папка `rust/`, библиотека `libswipeglide.so`. Kotlin остался только в виде обязательных для Android оболочек (Service, View, Activity) в `app/src/main/java/com/swipeglide`: система создаёт их по имени из манифеста, а они вызывают функции из Rust.
+
+Workflow сам ставит Rust с целями Android, собирает библиотеку через `cargo-ndk` в `app/src/main/jniLibs/` (папка в `.gitignore`) и только потом запускает Gradle. Локально то же самое:
+```
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo install cargo-ndk
+cd rust
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
+```
+Тесты логики (без телефона): `cd rust && cargo test`.

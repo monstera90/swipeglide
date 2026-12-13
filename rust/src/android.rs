@@ -1,0 +1,368 @@
+//! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
+//! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
+//! Все вызовы приходят из главного потока приложения.
+
+#![allow(non_snake_case)]
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Mutex, MutexGuard};
+
+use jni::errors::Result as JResult;
+use jni::objects::{GlobalRef, JClass, JObject, JValue};
+use jni::sys::{jboolean, jfloat, jint, jlong};
+use jni::JNIEnv;
+
+use crate::keyboard::{Effect, Keyboard, TouchAction};
+use crate::settings;
+
+/// HapticFeedbackConstants.KEYBOARD_TAP
+const HAPTIC_KEYBOARD_TAP: i32 = 3;
+
+struct Ui {
+    kb: Keyboard,
+    service: GlobalRef,
+    view: GlobalRef,
+    paint: GlobalRef,
+}
+
+static UI: Mutex<Option<Ui>> = Mutex::new(None);
+
+fn lock() -> MutexGuard<'static, Option<Ui>> {
+    UI.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Паника не должна пересекать границу JNI и убивать процесс клавиатуры.
+fn guard<R>(default: R, f: impl FnOnce() -> R) -> R {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(default)
+}
+
+fn clear_exception(env: &mut JNIEnv) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+// ---------------------------------------------------------------- эффекты
+
+fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects: Vec<Effect>) {
+    for effect in effects {
+        let result: JResult<()> = match effect {
+            Effect::Commit(text) => env.new_string(text.as_str()).and_then(|s| {
+                let r = env
+                    .call_method(
+                        service,
+                        "commit",
+                        "(Ljava/lang/String;)V",
+                        &[JValue::Object(&s)],
+                    )
+                    .map(|_| ());
+                let _ = env.delete_local_ref(s);
+                r
+            }),
+            Effect::SendKey(code) => env
+                .call_method(service, "sendKey", "(I)V", &[JValue::Int(code)])
+                .map(|_| ()),
+            Effect::EditorAction(action) => env
+                .call_method(service, "editorAction", "(I)V", &[JValue::Int(action)])
+                .map(|_| ()),
+            Effect::Haptic => env
+                .call_method(
+                    view,
+                    "performHapticFeedback",
+                    "(I)Z",
+                    &[JValue::Int(HAPTIC_KEYBOARD_TAP)],
+                )
+                .map(|_| ()),
+        };
+        if result.is_err() {
+            clear_exception(env);
+        }
+    }
+}
+
+// ------------------------------------------------------------ точки входа
+
+fn attach_impl(
+    env: &mut JNIEnv,
+    service: &JObject,
+    view: &JObject,
+    density: f32,
+    sp: f32,
+) -> JResult<()> {
+    let service = env.new_global_ref(service)?;
+    let view = env.new_global_ref(view)?;
+
+    // Paint(ANTI_ALIAS_FLAG) с выравниванием текста по центру.
+    let paint_obj = env.new_object("android/graphics/Paint", "(I)V", &[JValue::Int(1)])?;
+    let center = env
+        .get_static_field(
+            "android/graphics/Paint$Align",
+            "CENTER",
+            "Landroid/graphics/Paint$Align;",
+        )?
+        .l()?;
+    env.call_method(
+        &paint_obj,
+        "setTextAlign",
+        "(Landroid/graphics/Paint$Align;)V",
+        &[JValue::Object(&center)],
+    )?;
+    let paint = env.new_global_ref(&paint_obj)?;
+
+    *lock() = Some(Ui {
+        kb: Keyboard::new(density, sp),
+        service,
+        view,
+        paint,
+    });
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_attach(
+    mut env: JNIEnv,
+    _class: JClass,
+    service: JObject,
+    view: JObject,
+    density: jfloat,
+    sp: jfloat,
+) {
+    guard((), || {
+        if attach_impl(&mut env, &service, &view, density, sp).is_err() {
+            clear_exception(&mut env);
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_height(_env: JNIEnv, _class: JClass) -> jint {
+    guard(0, || match lock().as_ref() {
+        Some(ui) => ui.kb.height_px(),
+        None => 0,
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setInset(
+    _env: JNIEnv,
+    _class: JClass,
+    inset: jint,
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.set_inset(inset) as jboolean,
+        None => 0,
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_resize(
+    _env: JNIEnv,
+    _class: JClass,
+    width: jint,
+    height: jint,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.resize(width as f32, height as f32);
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_reset(
+    _env: JNIEnv,
+    _class: JClass,
+    ime_options: jint,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.reset(ime_options);
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_touch(
+    mut env: JNIEnv,
+    _class: JClass,
+    action: jint,
+    id: jint,
+    x: jfloat,
+    y: jfloat,
+    time: jlong,
+) -> jint {
+    guard(0, || {
+        let action = match action {
+            0 => TouchAction::Down,
+            1 => TouchAction::Up,
+            2 => TouchAction::Move,
+            _ => TouchAction::Cancel,
+        };
+        let mut effects = Vec::new();
+        let (outcome, service, view) = {
+            let mut g = lock();
+            let Some(ui) = g.as_mut() else { return 0 };
+            let outcome = ui.kb.touch(action, id, x, y, time, &mut effects);
+            (outcome, ui.service.clone(), ui.view.clone())
+        };
+        run_effects(&mut env, &service, &view, effects);
+        (outcome.invalidate as jint) | ((outcome.start_tick as jint) << 1)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_tick(
+    mut env: JNIEnv,
+    _class: JClass,
+    now: jlong,
+) -> jboolean {
+    guard(0, || {
+        let mut effects = Vec::new();
+        let (again, service, view) = {
+            let mut g = lock();
+            let Some(ui) = g.as_mut() else { return 0 };
+            let again = ui.kb.tick(now, &mut effects);
+            (again, ui.service.clone(), ui.view.clone())
+        };
+        run_effects(&mut env, &service, &view, effects);
+        again as jboolean
+    })
+}
+
+// -------------------------------------------------------------- отрисовка
+
+fn set_color(env: &mut JNIEnv, paint: &GlobalRef, argb: u32) -> JResult<()> {
+    env.call_method(paint, "setColor", "(I)V", &[JValue::Int(argb as i32)])
+        .map(|_| ())
+}
+
+fn set_text_size(env: &mut JNIEnv, paint: &GlobalRef, size: f32) -> JResult<()> {
+    env.call_method(paint, "setTextSize", "(F)V", &[JValue::Float(size)])
+        .map(|_| ())
+}
+
+fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
+    let (frame, paint) = {
+        let g = lock();
+        match g.as_ref() {
+            Some(ui) => (ui.kb.frame(), ui.paint.clone()),
+            None => return Ok(()),
+        }
+    };
+
+    // Фон.
+    set_color(env, &paint, frame.bg)?;
+    env.call_method(
+        canvas,
+        "drawRect",
+        "(FFFFLandroid/graphics/Paint;)V",
+        &[
+            JValue::Float(0.0),
+            JValue::Float(0.0),
+            JValue::Float(frame.width),
+            JValue::Float(frame.height),
+            JValue::Object(paint.as_obj()),
+        ],
+    )?;
+
+    // Метрики шрифта для крупного и мелкого размера: (ascent, descent).
+    let mut metrics = [(0.0f32, 0.0f32); 2];
+    for (i, size) in [frame.big_text, frame.small_text].iter().enumerate() {
+        set_text_size(env, &paint, *size)?;
+        let ascent = env.call_method(&paint, "ascent", "()F", &[])?.f()?;
+        let descent = env.call_method(&paint, "descent", "()F", &[])?.f()?;
+        metrics[i] = (ascent, descent);
+    }
+    let mut current_small = true; // последний выставленный размер — мелкий
+
+    for key in &frame.keys {
+        set_color(env, &paint, key.color)?;
+        env.call_method(
+            canvas,
+            "drawRoundRect",
+            "(FFFFFFLandroid/graphics/Paint;)V",
+            &[
+                JValue::Float(key.rect.left),
+                JValue::Float(key.rect.top),
+                JValue::Float(key.rect.right),
+                JValue::Float(key.rect.bottom),
+                JValue::Float(frame.corner),
+                JValue::Float(frame.corner),
+                JValue::Object(paint.as_obj()),
+            ],
+        )?;
+
+        if key.label.is_empty() {
+            continue;
+        }
+        set_color(env, &paint, frame.text_color)?;
+        if key.small != current_small {
+            let size = if key.small {
+                frame.small_text
+            } else {
+                frame.big_text
+            };
+            set_text_size(env, &paint, size)?;
+            current_small = key.small;
+        }
+        let (ascent, descent) = metrics[if key.small { 1 } else { 0 }];
+        let baseline = key.rect.center_y() - (descent + ascent) / 2.0;
+
+        let text = env.new_string(key.label.as_str())?;
+        env.call_method(
+            canvas,
+            "drawText",
+            "(Ljava/lang/String;FFLandroid/graphics/Paint;)V",
+            &[
+                JValue::Object(&text),
+                JValue::Float(key.rect.center_x()),
+                JValue::Float(baseline),
+                JValue::Object(paint.as_obj()),
+            ],
+        )?;
+        let _ = env.delete_local_ref(text);
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_draw(
+    mut env: JNIEnv,
+    _class: JClass,
+    canvas: JObject,
+) {
+    guard((), || {
+        if draw_impl(&mut env, &canvas).is_err() {
+            clear_exception(&mut env);
+        }
+    })
+}
+
+// ------------------------------------------------------- экран-помощник
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_settingsCreate(
+    mut env: JNIEnv,
+    _class: JClass,
+    activity: JObject,
+) {
+    guard((), || {
+        if settings::build(&mut env, &activity).is_err() {
+            clear_exception(&mut env);
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_settingsClick(
+    mut env: JNIEnv,
+    _class: JClass,
+    activity: JObject,
+    id: jint,
+) {
+    guard((), || {
+        if settings::click(&mut env, &activity, id).is_err() {
+            clear_exception(&mut env);
+        }
+    })
+}
