@@ -29,6 +29,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Репозиторий в формате SHA-256: без этого checkout создаёт локальный репозиторий в SHA-1
+  # и падает с «couldn't find remote ref <64 символа>».
+  GIT_DEFAULT_HASH: sha256
   # Если в проекте нет gradlew, ставится эта версия Gradle (под AGP 9.4 нужен 9.6.0).
   GRADLE_VERSION: "9.6.0"
 
