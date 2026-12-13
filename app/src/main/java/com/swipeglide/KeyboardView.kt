@@ -4,12 +4,14 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 
 /**
  * Клавиатура, нарисованная на Canvas. Умеет мультитач, повтор Backspace,
@@ -44,6 +46,25 @@ class KeyboardView(context: Context) : View(context) {
     private val vPad = 4f * density
     private val bigText = sp(20f)
     private val smallText = sp(14f)
+
+    // Высота системной навигационной панели: на Android 15+ окно клавиатуры
+    // рисуется под ней, поэтому снизу нужен отступ.
+    private var bottomInset = 0
+
+    init {
+        setOnApplyWindowInsetsListener { _, insets ->
+            val b = if (Build.VERSION.SDK_INT >= 30) {
+                insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            } else {
+                0
+            }
+            if (b != bottomInset) {
+                bottomInset = b
+                requestLayout()
+            }
+            insets
+        }
+    }
 
     private val keyRects = ArrayList<KeyRect>()
     private val pressed = HashMap<Int, KeyRect>()
@@ -84,8 +105,13 @@ class KeyboardView(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = getDefaultSize(suggestedMinimumWidth, widthMeasureSpec)
-        val h = (rowHeight * KeyboardLayouts.letters.size + vPad * 2).toInt()
+        val h = (rowHeight * KeyboardLayouts.letters.size + vPad * 2 + bottomInset).toInt()
         setMeasuredDimension(w, h)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        requestApplyInsets()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

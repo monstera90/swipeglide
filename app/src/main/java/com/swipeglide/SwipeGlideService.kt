@@ -1,8 +1,10 @@
 package com.swipeglide
 
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 
 /** Сервис клавиатуры: создаёт [KeyboardView] и отправляет ввод в текущее поле. */
@@ -20,7 +22,20 @@ class SwipeGlideService : InputMethodService(), KeyboardView.Listener {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         keyboard?.reset()
+        lightNavIconsOff()
         keyboard?.updateEnterLabel(enterLabelFor(info))
+    }
+
+    // Тёмный фон клавиатуры: иконки навигационной панели должны быть светлыми.
+    private fun lightNavIconsOff() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                window?.window?.insetsController?.setSystemBarsAppearance(
+                    0,
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                )
+            }
+        }
     }
 
     // Без полноэкранного режима в ландшафте.
