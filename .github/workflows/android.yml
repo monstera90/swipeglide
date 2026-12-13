@@ -1,0 +1,167 @@
+name: Android APK
+# Версия: 1.0 (12.12) — сборка подписанного APK клавиатуры SwipeGlide.
+
+# Запуск: пуш в main (в том числе коммит fixit.zip из приложения), тег v* или вручную (Actions → Android APK → Run workflow).
+# Пуш, где изменились только .md-файлы, сборку не запускает.
+# Результат: артефакт SwipeGlide-apk и GitHub Release с файлом SwipeGlide.apk (имя всегда одно и то же).
+# Постоянная ссылка на последнюю сборку:
+#   https://github.com/<owner>/<repo>/releases/latest/download/SwipeGlide.apk
+# Старые релизы удаляются, остаётся только последний.
+#
+# Требования к проекту: Gradle-проект с модулем :app (settings.gradle[.kts] в корне или в подпапке — ищется сам),
+# подпись release берётся из переменных окружения KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
+# (пример для build.gradle.kts — docs/ANDROID_BUILD.md). Версия: файл VERSION в корне («1.0») + номер запуска.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: swipeglide-apk
+  cancel-in-progress: false
+
+env:
+  # Если в проекте нет gradlew, ставится эта версия Gradle (под AGP 9.4 нужен 9.6.0).
+  GRADLE_VERSION: "9.6.0"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Проверить секреты подписи
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Не заданы секреты подписи (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD). См. docs/ANDROID_BUILD.md."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Найти Gradle-проект и версию
+        id: prep
+        run: |
+          SETTINGS=$(find . -maxdepth 3 \( -name settings.gradle -o -name settings.gradle.kts \) -not -path './.git/*' | sort | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::Не найден settings.gradle(.kts): в репозитории нет Gradle-проекта Android."
+            exit 1
+          fi
+          DIR=$(dirname "$SETTINGS")
+          BASE="1.0"
+          if [ -f VERSION ]; then BASE=$(tr -d ' \r\n' < VERSION); fi
+          VER="${BASE}.${GITHUB_RUN_NUMBER}"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VER" >> "$GITHUB_OUTPUT"
+          if [ -f "$DIR/gradlew" ]; then echo "wrapper=true" >> "$GITHUB_OUTPUT"; else echo "wrapper=false" >> "$GITHUB_OUTPUT"; fi
+          echo "Gradle-проект: $DIR, версия $VER"
+
+      - name: Убедиться, что в Android SDK есть нужные компоненты
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKM" ]; then
+            set +o pipefail
+            yes | "$SDKM" --licenses > /dev/null || true
+            "$SDKM" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          else
+            echo "sdkmanager не найден, надеемся на предустановленный SDK"
+          fi
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.prep.outputs.wrapper != 'true'
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.prep.outputs.wrapper == 'true'
+
+      - name: Декодировать keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+
+      - name: Собрать release APK
+        working-directory: ${{ steps.prep.outputs.dir }}
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            CMD=./gradlew
+          else
+            CMD=gradle
+          fi
+          $CMD --no-daemon :app:assembleRelease \
+            -PversionCode=${{ github.run_number }} \
+            -PversionName=${{ steps.prep.outputs.version_name }}
+
+      - name: Проверить подпись и подготовить файл
+        id: apk
+        run: |
+          SRC=$(find "${{ steps.prep.outputs.dir }}/app/build/outputs/apk/release" -name '*.apk' | head -n 1)
+          if [ -z "$SRC" ]; then
+            echo "::error::Release APK не найден (подпись не применилась или модуль называется не app)."
+            exit 1
+          fi
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --print-certs "$SRC" | tee "$RUNNER_TEMP/certs.txt"
+          FP=$(grep -m1 "certificate SHA-256 digest" "$RUNNER_TEMP/certs.txt" | sed 's/.*: //')
+          cp "$SRC" SwipeGlide.apk
+          echo "fingerprint=$FP" >> "$GITHUB_OUTPUT"
+
+      - name: Выгрузить артефакт
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwipeGlide-apk
+          path: SwipeGlide.apk
+          retention-days: 30
+
+      - name: Опубликовать Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${{ steps.prep.outputs.version_name }}-b${{ github.run_number }}"
+          fi
+          NOTES="SwipeGlide ${{ steps.prep.outputs.version_name }}, versionCode ${{ github.run_number }}. SHA-256 сертификата подписи: ${{ steps.apk.outputs.fingerprint }} (у всех сборок должен совпадать)."
+          gh release create "$TAG" SwipeGlide.apk \
+            --target "$GITHUB_SHA" \
+            --title "SwipeGlide ${{ steps.prep.outputs.version_name }}" \
+            --notes "$NOTES" \
+            --latest
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Оставить только последний релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
+          OLD=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 500 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+(\.[0-9]+)*-b[0-9]+$' | grep -vxF "$TAG" || true)
+          for T in $OLD; do
+            echo "Удаляю прежний релиз $T"
+            gh release delete "$T" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done

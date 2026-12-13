@@ -1,0 +1,50 @@
+# Сборка APK клавиатуры SwipeGlide (GitHub Actions)
+
+Версия: 1.0 (12.12)
+
+## Секреты репозитория
+Settings → Secrets and variables → Actions → New repository secret. Секреты у каждого репозитория свои: из bible-tracker они не переносятся.
+
+| Секрет | Что это |
+|---|---|
+| `KEYSTORE_PASSWORD` | пароль ключа, случайный, не короче 20 символов |
+| `KEY_PASSWORD` | то же значение, что `KEYSTORE_PASSWORD` (формат PKCS12) |
+| `KEY_ALIAS` | имя ключа, например `swipeglide` |
+| `KEYSTORE_BASE64` | сам ключ в base64 — создаётся workflow «Android keystore (разово)» |
+
+Порядок: создать три первых секрета → Actions → «Android keystore (разово)» → Run workflow → скачать артефакт `keystore_base64.txt` → вставить его содержимое в секрет `KEYSTORE_BASE64` → сохранить копию файла ВНЕ GitHub (потеряете — клавиатуру придётся ставить заново) → удалить артефакт.
+
+## Подпись в проекте (app/build.gradle.kts)
+```kotlin
+val ltVersionCode: Int = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+val ltVersionName: String = (project.findProperty("versionName") as String?) ?: "0.0.0"
+val ltKeystoreFile: String? = System.getenv("KEYSTORE_FILE")
+
+android {
+    defaultConfig {
+        versionCode = ltVersionCode
+        versionName = ltVersionName
+    }
+    signingConfigs {
+        if (ltKeystoreFile != null) {
+            create("release") {
+                storeFile = file(ltKeystoreFile)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            if (ltKeystoreFile != null) signingConfig = signingConfigs.getByName("release")
+        }
+    }
+}
+```
+
+## Запуск и ссылка на APK
+Сборка идёт на каждый пуш в `main` (в том числе на коммит `fixit.zip` из приложения), по тегу `v*` и вручную. Готовый файл всегда лежит по одному адресу:
+`https://github.com/<owner>/<repo>/releases/latest/download/SwipeGlide.apk`
+
+Версия: файл `VERSION` в корне (например `1.0`) + номер запуска.
