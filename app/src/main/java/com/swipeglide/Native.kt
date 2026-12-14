@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.2 (14.12)
+// Версия: 1.3 (14.12)
 
 import android.graphics.Canvas
 
@@ -24,6 +24,9 @@ object Native {
 
     /** Ставить ли пробел после слова, введённого свайпом (настройка «Ставить пробел автоматически»). */
     @JvmStatic external fun setAutoSpace(enabled: Boolean)
+
+    /** Плавающий режим клавиатуры (настройка из Prefs; дальше его меняет кнопка в меню настроек). */
+    @JvmStatic external fun setFloating(enabled: Boolean)
 
     /** Словарь языка из текста файла dict/<язык>.txt. Возвращает число слов (0 — ошибка). */
     @JvmStatic external fun dictLoad(lang: Int, text: String): Int

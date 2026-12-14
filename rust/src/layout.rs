@@ -1,4 +1,4 @@
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (14.12)
 //! Раскладки клавиатуры.
 
 /// Язык раскладки. Код (`code`) общий с Kotlin: 0 — русский, 1 — English.
@@ -60,6 +60,12 @@ pub enum KeyKind {
     ToSymbols,
     ToLetters,
     Spacer,
+    /// Кнопка настроек в меню знаков: открывает дополнительное меню.
+    Settings,
+    /// «Назад» из дополнительного меню настроек.
+    MenuBack,
+    /// Квадратная кнопка в меню настроек: включает и выключает плавающий режим.
+    FloatToggle,
 }
 
 /// `weight` — ширина клавиши относительно остальных в ряду.
@@ -164,8 +170,9 @@ fn letters_ru() -> Vec<Vec<Key>> {
 }
 
 /// Цифры и символы (общие для всех языков). Сумма весов в каждом ряду = 10.
+/// В третьем ряду слева — кнопка настроек (раньше там было пустое место).
 pub fn symbols() -> Vec<Vec<Key>> {
-    let mut row3 = vec![spacer(1.5)];
+    let mut row3 = vec![Key::new("⚙", KeyKind::Settings, 1.5)];
     row3.extend(chars("*\"':;!?"));
     row3.push(backspace(1.5));
 
@@ -198,6 +205,14 @@ mod tests {
         for (row, want) in ru.iter().zip([11.0f32, 11.0, 11.6, 10.0]) {
             assert!((sum(row) - want).abs() < 1e-4, "ряд {:?}", row);
         }
+    }
+
+    #[test]
+    fn symbols_have_settings_button_in_third_row() {
+        let rows = symbols();
+        let first = &rows[2][0];
+        assert_eq!(first.kind, KeyKind::Settings);
+        assert!((first.weight - 1.5).abs() < 1e-4);
     }
 
     #[test]

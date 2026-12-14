@@ -1,4 +1,4 @@
-// Версия: 1.3 (14.12)
+// Версия: 1.4 (14.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -92,6 +92,14 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                 .map(|_| ()),
             Effect::LangChanged(code) => env
                 .call_method(service, "onLangChanged", "(I)V", &[JValue::Int(code)])
+                .map(|_| ()),
+            Effect::FloatingChanged(on) => env
+                .call_method(
+                    service,
+                    "onFloatingChanged",
+                    "(Z)V",
+                    &[JValue::Bool(on as jboolean)],
+                )
                 .map(|_| ()),
             Effect::LearnWord(word, lang) => {
                 // Личный словарь живёт в Rust; Kotlin просим сохранить его в файл.
@@ -299,6 +307,20 @@ pub extern "system" fn Java_com_swipeglide_Native_setAutoSpace(
     guard((), || {
         if let Some(ui) = lock().as_mut() {
             ui.kb.set_auto_space(enabled != 0);
+        }
+    })
+}
+
+/// Плавающий режим клавиатуры (сохранённая настройка; дальше его меняет кнопка в меню настроек).
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setFloating(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.set_floating(enabled != 0);
         }
     })
 }

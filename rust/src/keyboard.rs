@@ -1,4 +1,4 @@
-// Версия: 1.4 (14.12)
+// Версия: 1.5 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -15,6 +15,11 @@
 //! (свайпом или по буквам), а знак препинания встаёт вплотную к слову (пробел можно отключить
 //! настройкой). Нет словаря или подходящего слова — не вводится ничего.
 //! Свайп по пробелу (смена языка) и долгое нажатие («ё», «ъ») работают как раньше.
+//!
+//! Меню настроек: на раскладке знаков слева в третьем ряду стоит кнопка «⚙». Она открывает
+//! дополнительное меню (`menu`) с квадратной кнопкой, которая включает и выключает плавающий
+//! режим (`floating`; выбор уходит наружу эффектом `Effect::FloatingChanged`). Кнопка «←»
+//! возвращает на раскладку знаков.
 
 use crate::decoder;
 use crate::dictionary::{self, Dictionary};
@@ -130,6 +135,8 @@ pub enum Effect {
     LangChanged(i32),
     /// Слово набрано по буквам: запомнить его в личном словаре (слово, код языка `Lang::code`).
     LearnWord(String, i32),
+    /// Плавающий режим включён или выключен кнопкой в меню настроек: Android сохраняет выбор.
+    FloatingChanged(bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,6 +185,10 @@ pub struct Keyboard {
     height: f32,
     bottom_inset: f32,
     symbols: bool,
+    /// Открыто дополнительное меню настроек (поверх раскладки знаков).
+    menu: bool,
+    /// Плавающий режим включён.
+    floating: bool,
     lang: Lang,
     shift: Shift,
     ime_options: i32,
@@ -222,6 +233,8 @@ impl Keyboard {
             height: 0.0,
             bottom_inset: 0.0,
             symbols: false,
+            menu: false,
+            floating: false,
             lang: Lang::Ru,
             shift: Shift::Off,
             ime_options: IME_FLAG_NO_ENTER_ACTION,
@@ -259,6 +272,20 @@ impl Keyboard {
         if !on {
             self.typed.clear();
         }
+    }
+
+    /// Плавающий режим включён (при старте — из сохранённых настроек, дальше — кнопкой в меню).
+    pub fn set_floating(&mut self, on: bool) {
+        self.floating = on;
+    }
+
+    pub fn floating(&self) -> bool {
+        self.floating
+    }
+
+    /// Открыто ли меню настроек.
+    pub fn menu_open(&self) -> bool {
+        self.menu
     }
 
     /// Текущий язык раскладки.
@@ -322,6 +349,7 @@ impl Keyboard {
         self.glide = None;
         self.typed.clear();
         self.symbols = false;
+        self.menu = false;
         self.shift = Shift::Off;
         self.ime_options = ime_options;
         self.rebuild_rects();
@@ -333,7 +361,9 @@ impl Keyboard {
         self.space_anchor = None;
         self.glide = None;
         let mut out: Vec<KeyRect> = Vec::new();
-        if self.width > 0.0 {
+        if self.menu {
+            out = self.menu_rects();
+        } else if self.width > 0.0 {
             let rh = self.row_height();
             let gap = self.gap();
             let rows = if self.symbols {
@@ -372,8 +402,91 @@ impl Keyboard {
         self.rects = out;
     }
 
+    /// Клавиши дополнительного меню: квадратная кнопка плавающего режима (слева сверху)
+    /// и «←» в нижнем ряду на месте кнопки «ABC».
+    fn menu_rects(&self) -> Vec<KeyRect> {
+        let mut out = Vec::new();
+        if self.width <= 0.0 {
+            return out;
+        }
+        let rh = self.row_height();
+        let gap = self.gap();
+
+        // Квадрат со стороной в высоту ряда без зазора.
+        let side = rh - gap;
+        let left = 12.0 * self.density;
+        let top = self.v_pad() + (rh - side) / 2.0;
+        out.push(KeyRect {
+            key: Key::new("", KeyKind::FloatToggle, 1.0),
+            hit: Rect {
+                left: left - gap / 2.0,
+                top: top - gap / 2.0,
+                right: left + side + gap / 2.0,
+                bottom: top + side + gap / 2.0,
+            },
+            rect: Rect {
+                left,
+                top,
+                right: left + side,
+                bottom: top + side,
+            },
+        });
+
+        // Нижний ряд: «←» той же ширины, что «ABC» / «?123» (вес 1.5 из 10).
+        let unit = self.width / 10.0;
+        let row_top = self.v_pad() + (self.letters.len() as f32 - 1.0) * rh;
+        out.push(KeyRect {
+            key: Key::new("←", KeyKind::MenuBack, 1.5),
+            hit: Rect {
+                left: 0.0,
+                top: row_top,
+                right: unit * 1.5,
+                bottom: row_top + rh,
+            },
+            rect: Rect {
+                left: gap / 2.0,
+                top: row_top + gap / 2.0,
+                right: unit * 1.5 - gap / 2.0,
+                bottom: row_top + rh - gap / 2.0,
+            },
+        });
+        out
+    }
+
+    /// Подпись рядом с квадратной кнопкой плавающего режима (прямоугольник и подпись).
+    fn menu_caption(&self) -> Option<DrawKey> {
+        if !self.menu || self.width <= 0.0 {
+            return None;
+        }
+        let toggle = self
+            .rects
+            .iter()
+            .find(|kr| kr.key.kind == KeyKind::FloatToggle)?;
+        let gap = self.gap();
+        let left = toggle.rect.right + gap * 2.0;
+        Some(DrawKey {
+            rect: Rect {
+                left,
+                top: toggle.rect.top,
+                right: left + self.width * 0.45,
+                bottom: toggle.rect.bottom,
+            },
+            color: COLOR_BG,
+            label: "Плавающий режим".to_string(),
+            small: true,
+            hint: String::new(),
+        })
+    }
+
     fn label_for(&self, key: &Key) -> String {
         match key.kind {
+            KeyKind::FloatToggle => {
+                if self.floating {
+                    "Вкл".to_string()
+                } else {
+                    "Выкл".to_string()
+                }
+            }
             KeyKind::Char => {
                 if self.shift != Shift::Off && !self.symbols {
                     key.label.to_uppercase()
@@ -434,7 +547,7 @@ impl Keyboard {
 
     /// Всё, что нужно нарисовать.
     pub fn frame(&self) -> Frame {
-        let keys = self
+        let mut keys: Vec<DrawKey> = self
             .rects
             .iter()
             .enumerate()
@@ -444,7 +557,12 @@ impl Keyboard {
                     COLOR_KEY_PRESSED
                 } else if kr.key.kind == KeyKind::Shift && self.shift != Shift::Off {
                     COLOR_KEY_ACCENT
-                } else if matches!(kr.key.kind, KeyKind::Char | KeyKind::Space) {
+                } else if kr.key.kind == KeyKind::FloatToggle && self.floating {
+                    COLOR_KEY_ACCENT
+                } else if matches!(
+                    kr.key.kind,
+                    KeyKind::Char | KeyKind::Space | KeyKind::FloatToggle
+                ) {
                     COLOR_KEY
                 } else {
                     COLOR_KEY_SPECIAL
@@ -461,6 +579,9 @@ impl Keyboard {
                 }
             })
             .collect();
+        if let Some(caption) = self.menu_caption() {
+            keys.push(caption);
+        }
         // Линию рисуем только когда палец уже вышел за первую букву (это точно свайп).
         let trail: Vec<(f32, f32)> = match &self.glide {
             Some(g) if g.active => g.points.iter().map(|p| (p.x, p.y)).collect(),
@@ -843,6 +964,18 @@ impl Keyboard {
             KeyKind::ToLetters => {
                 self.symbols = false;
                 self.rebuild_rects();
+            }
+            KeyKind::Settings => {
+                self.menu = true;
+                self.rebuild_rects();
+            }
+            KeyKind::MenuBack => {
+                self.menu = false;
+                self.rebuild_rects();
+            }
+            KeyKind::FloatToggle => {
+                self.floating = !self.floating;
+                fx.push(Effect::FloatingChanged(self.floating));
             }
             KeyKind::Backspace | KeyKind::Spacer => {}
         }
@@ -1616,5 +1749,113 @@ mod tests {
         let mut k = kb_lang(Lang::En);
         tap(&mut k, "?123");
         assert!(k.glide_geometry().is_none(), "на символах свайпа нет");
+    }
+    // ------------------------------------------------ меню настроек и плавающий режим
+
+    fn tap_toggle(k: &mut Keyboard) -> Vec<Effect> {
+        // У квадратной кнопки нет подписи в раскладке: ищем её по виду клавиши.
+        let (x, y) = {
+            let kr = k
+                .rects
+                .iter()
+                .find(|r| r.key.kind == KeyKind::FloatToggle)
+                .expect("кнопки плавающего режима нет");
+            (kr.hit.center_x(), kr.hit.center_y())
+        };
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y, 10, &mut fx);
+        fx
+    }
+
+    #[test]
+    fn settings_button_opens_menu_and_back_returns_to_symbols() {
+        let mut k = kb();
+        tap(&mut k, "?123");
+        assert!(!k.menu_open());
+        let fx = tap(&mut k, "⚙");
+        assert!(k.menu_open());
+        // Сама кнопка ничего не вводит.
+        assert!(!fx.iter().any(|e| matches!(
+            e,
+            Effect::Commit(_) | Effect::CommitSpaced { .. } | Effect::SendKey(_)
+        )));
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::FloatToggle));
+        assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::Char));
+
+        tap(&mut k, "←");
+        assert!(!k.menu_open());
+        assert!(k.rects.iter().any(|r| r.key.label == "1"));
+    }
+
+    #[test]
+    fn settings_button_is_only_on_symbols_layout() {
+        let k = kb();
+        assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::Settings));
+        let mut k = k;
+        tap(&mut k, "?123");
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::Settings));
+    }
+
+    #[test]
+    fn float_toggle_switches_mode_and_reports_it() {
+        let mut k = kb();
+        tap(&mut k, "?123");
+        tap(&mut k, "⚙");
+        assert!(!k.floating());
+
+        let fx = tap_toggle(&mut k);
+        assert!(k.floating());
+        assert!(fx.contains(&Effect::FloatingChanged(true)));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_))));
+
+        let fx = tap_toggle(&mut k);
+        assert!(!k.floating());
+        assert!(fx.contains(&Effect::FloatingChanged(false)));
+    }
+
+    #[test]
+    fn float_toggle_is_a_small_square_with_state_label() {
+        let mut k = kb();
+        tap(&mut k, "?123");
+        tap(&mut k, "⚙");
+        let r = k
+            .rects
+            .iter()
+            .find(|r| r.key.kind == KeyKind::FloatToggle)
+            .unwrap()
+            .rect;
+        assert!((r.right - r.left - (r.bottom - r.top)).abs() < 1e-3);
+        assert!(r.right - r.left < k.row_height());
+
+        let labels: Vec<String> = k.frame().keys.iter().map(|d| d.label.clone()).collect();
+        assert!(labels.contains(&"Выкл".to_string()));
+        assert!(labels.contains(&"Плавающий режим".to_string()));
+
+        tap_toggle(&mut k);
+        let labels: Vec<String> = k.frame().keys.iter().map(|d| d.label.clone()).collect();
+        assert!(labels.contains(&"Вкл".to_string()));
+    }
+
+    #[test]
+    fn menu_closes_on_reset_but_floating_mode_stays() {
+        let mut k = kb();
+        k.set_floating(true);
+        tap(&mut k, "?123");
+        tap(&mut k, "⚙");
+        assert!(k.menu_open());
+        k.reset(0);
+        assert!(!k.menu_open());
+        assert!(k.floating());
+        // После сброса снова обычная буквенная раскладка.
+        assert!(k.rects.iter().any(|r| r.key.label == "q"));
+    }
+
+    #[test]
+    fn swipe_does_not_type_in_menu() {
+        let mut k = kb();
+        tap(&mut k, "?123");
+        tap(&mut k, "⚙");
+        assert!(k.glide_geometry().is_none());
     }
 }
