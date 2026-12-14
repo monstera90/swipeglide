@@ -1,4 +1,4 @@
-// Версия: 1.1 (14.12)
+// Версия: 1.2 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -11,7 +11,7 @@
 //! Glide-ввод (свайп): палец, начавший на букве и вышедший за её клавишу, больше не
 //! вводит эту букву. Пока он движется, копится траектория (`GlidePoint`: x, y, время),
 //! а при отпускании её разбирает `decoder` по словарю текущего языка, и в поле уходит
-//! лучшее слово и пробел. Нет словаря или подходящего слова — не вводится ничего.
+//! лучшее слово и пробел (пробел можно отключить настройкой). Нет словаря или подходящего слова — не вводится ничего.
 //! Свайп по пробелу (смена языка) и долгое нажатие («ё», «ъ») работают как раньше.
 
 use crate::decoder;
@@ -48,6 +48,11 @@ pub const COLOR_KEY_ACCENT: u32 = 0xFF1E_88E5;
 pub const COLOR_TEXT: u32 = 0xFFFF_FFFF;
 /// Приглушённый цвет подсказки долгого нажатия в углу клавиши.
 pub const COLOR_HINT: u32 = 0x99FF_FFFF;
+/// Цвет линии, которую рисует свайп за пальцем (непрозрачный: полупрозрачные звенья
+/// в местах наложения давали бы тёмные пятна).
+pub const COLOR_TRAIL: u32 = 0xFF8A_B4F8;
+/// Толщина линии свайпа (dp).
+pub const TRAIL_WIDTH_DP: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -142,6 +147,10 @@ pub struct Frame {
     pub hint_text: f32,
     pub hint_color: u32,
     pub keys: Vec<DrawKey>,
+    /// Линия свайпа за пальцем: точки (px) по порядку; пусто — свайпа нет.
+    pub trail: Vec<(f32, f32)>,
+    pub trail_color: u32,
+    pub trail_width: f32,
 }
 
 struct KeyRect {
@@ -173,6 +182,8 @@ pub struct Keyboard {
     space_anchor: Option<(i32, f32)>,
     /// Траектория пальца, начавшего на букве (одна за раз).
     glide: Option<Glide>,
+    /// Ставить пробел после слова, введённого свайпом (настройка «Ставить пробел автоматически»).
+    auto_space: bool,
     /// Словарь для тестов: подменяет общее хранилище, чтобы тесты не мешали друг другу.
     #[cfg(test)]
     test_dict: Option<Dictionary>,
@@ -200,9 +211,15 @@ impl Keyboard {
             long_press: None,
             space_anchor: None,
             glide: None,
+            auto_space: true,
             #[cfg(test)]
             test_dict: None,
         }
+    }
+
+    /// Включить или выключить автоматический пробел после слова, введённого свайпом.
+    pub fn set_auto_space(&mut self, on: bool) {
+        self.auto_space = on;
     }
 
     /// Текущий язык раскладки.
@@ -403,6 +420,11 @@ impl Keyboard {
                 }
             })
             .collect();
+        // Линию рисуем только когда палец уже вышел за первую букву (это точно свайп).
+        let trail: Vec<(f32, f32)> = match &self.glide {
+            Some(g) if g.active => g.points.iter().map(|p| (p.x, p.y)).collect(),
+            _ => Vec::new(),
+        };
         Frame {
             width: self.width,
             height: self.height,
@@ -414,6 +436,9 @@ impl Keyboard {
             hint_text: 11.0 * self.sp,
             hint_color: COLOR_HINT,
             keys,
+            trail,
+            trail_color: COLOR_TRAIL,
+            trail_width: TRAIL_WIDTH_DP * self.density,
         }
     }
 
@@ -466,6 +491,10 @@ impl Keyboard {
                 if let Some(g) = self.glide.as_mut() {
                     if g.id == id && g.points.len() < MAX_GLIDE_POINTS {
                         g.points.push(GlidePoint { x, y, t: now });
+                    }
+                    // Идёт свайп: линия за пальцем должна дорисоваться.
+                    if g.id == id && g.active {
+                        out.invalidate = true;
                     }
                 }
                 if let Some(pos) = self.pressed.iter().position(|p| p.0 == id) {
@@ -668,7 +697,7 @@ impl Keyboard {
         dictionary::with(self.lang, |d| d.and_then(|d| decoder::best(geo, d, pts)))
     }
 
-    /// Свайп закончен: ввести лучшее слово и пробел (с учётом Shift).
+    /// Свайп закончен: ввести лучшее слово (с учётом Shift) и, если включено, пробел.
     fn finish_glide(&mut self, points: &[GlidePoint], fx: &mut Vec<Effect>) {
         let Some(geo) = self.glide_geometry() else {
             return;
@@ -691,7 +720,12 @@ impl Keyboard {
         if self.shift == Shift::Once {
             self.shift = Shift::Off;
         }
-        fx.push(Effect::Commit(format!("{} ", text)));
+        let out = if self.auto_space {
+            format!("{} ", text)
+        } else {
+            text
+        };
+        fx.push(Effect::Commit(out));
     }
 
     fn key_up(&mut self, idx: usize, fx: &mut Vec<Effect>) {
@@ -1118,6 +1152,52 @@ mod tests {
         let mut k = kb_with_dict(Lang::En, &EN_WORDS);
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
         assert_eq!(only_commits(&fx), vec![commit("hello ")], "ни одной отдельной буквы");
+    }
+
+    #[test]
+    fn glide_without_auto_space_types_word_only() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        k.set_auto_space(false);
+        let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
+        assert_eq!(only_commits(&fx), vec![commit("hello")], "пробела после слова нет");
+    }
+
+    #[test]
+    fn auto_space_off_does_not_affect_space_key() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        k.set_auto_space(false);
+        assert!(tap(&mut k, " ").contains(&commit(" ")));
+    }
+
+    #[test]
+    fn trail_follows_finger_only_during_glide() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        assert!(k.frame().trail.is_empty());
+        let (hx, hy) = center(&k, "h");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, hx, hy, 0, &mut fx);
+        assert!(k.frame().trail.is_empty(), "палец ещё на первой букве — это не свайп");
+        let t = glide_moves(&mut k, 1, &["h", "e", "l"], 1, &mut fx);
+        let trail = k.frame().trail;
+        assert!(trail.len() >= 3, "линия копится за пальцем");
+        assert_eq!(trail[0], (hx, hy), "линия начинается в точке касания");
+        let (lx, ly) = center(&k, "l");
+        let out = k.touch(TouchAction::Move, 1, lx + 1.0, ly, t, &mut fx);
+        assert!(out.invalidate, "каждое движение свайпа перерисовывает клавиатуру");
+        k.touch(TouchAction::Up, 1, lx, ly, t + 5, &mut fx);
+        assert!(k.frame().trail.is_empty(), "после отпускания линия исчезает");
+    }
+
+    #[test]
+    fn trail_disappears_on_cancel() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        let (x, y) = center(&k, "h");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        glide_moves(&mut k, 1, &["h", "e", "l"], 1, &mut fx);
+        assert!(!k.frame().trail.is_empty());
+        k.touch(TouchAction::Cancel, 1, x, y, 100, &mut fx);
+        assert!(k.frame().trail.is_empty());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.0 (14.12)
+// Версия: 2.1 (14.12)
 
 import android.inputmethodservice.InputMethodService
 import android.graphics.Color
@@ -28,12 +28,15 @@ class SwipeGlideService : InputMethodService() {
         val view = KeyboardView(this, this)
         // Язык, выбранный в прошлый раз (по умолчанию русский).
         Native.setLang(Prefs.lang(this))
+        Native.setAutoSpace(Prefs.autoSpace(this))
         keyboard = view
         return view
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        // Галочку могли переключить на экране настроек, пока клавиатура была скрыта.
+        Native.setAutoSpace(Prefs.autoSpace(this))
         // Без информации о поле Enter всегда вставляет перевод строки.
         Native.reset(info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION)
         keyboard?.refreshInset()

@@ -1,4 +1,4 @@
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (14.12)
 //! Экран-помощник: включить клавиатуру, выбрать её и проверить набор.
 //! Интерфейс собирается из Rust через JNI; Activity-оболочка на Kotlin
 //! реализует View.OnClickListener и передаёт нажатия сюда.
@@ -14,6 +14,9 @@ const ID_CHOOSE: i32 = 1002;
 const ID_UPDATE: i32 = 1003;
 /// TextView со статусом обновления: Kotlin (Updater) находит его по этому id.
 const ID_UPDATE_STATUS: i32 = 1004;
+/// Галочка «Ставить пробел автоматически». Состояние читает и сохраняет Kotlin
+/// (SettingsActivity + Prefs): в Rust галочка только создаётся.
+const ID_AUTO_SPACE: i32 = 1005;
 
 const INTRO: &str = "SwipeGlide — клавиатура (каркас).\n\n\
 1. Включите её в настройках.\n\
@@ -116,6 +119,21 @@ pub fn build(env: &mut JNIEnv, activity: &JObject) -> JResult<()> {
     add_button(env, &column, activity, ID_ENABLE, "1. Включить клавиатуру")?;
     add_button(env, &column, activity, ID_CHOOSE, "2. Выбрать SwipeGlide")?;
     add_button(env, &column, activity, ID_UPDATE, "Проверить обновления")?;
+
+    let auto_space = env.new_object(
+        "android/widget/CheckBox",
+        "(Landroid/content/Context;)V",
+        &[JValue::Object(activity)],
+    )?;
+    set_text(env, &auto_space, "Ставить пробел автоматически (после ввода свайпом)")?;
+    env.call_method(&auto_space, "setId", "(I)V", &[JValue::Int(ID_AUTO_SPACE)])?;
+    env.call_method(
+        &auto_space,
+        "setOnClickListener",
+        "(Landroid/view/View$OnClickListener;)V",
+        &[JValue::Object(activity)],
+    )?;
+    add_view(env, &column, &auto_space)?;
 
     let status = env.new_object(
         "android/widget/TextView",

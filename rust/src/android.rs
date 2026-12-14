@@ -1,4 +1,4 @@
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (14.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -207,6 +207,20 @@ pub extern "system" fn Java_com_swipeglide_Native_dictLoad(
     })
 }
 
+/// Настройка «Ставить пробел автоматически»: пробел после слова, введённого свайпом.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setAutoSpace(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.set_auto_space(enabled != 0);
+        }
+    })
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_swipeglide_Native_reset(
     _env: JNIEnv,
@@ -304,6 +318,52 @@ fn draw_text(
     Ok(())
 }
 
+/// Линия свайпа за пальцем: одним вызовом `Canvas.drawLines` (звенья — массив float x0,y0,x1,y1…).
+fn draw_trail(
+    env: &mut JNIEnv,
+    canvas: &JObject,
+    paint: &GlobalRef,
+    trail: &[(f32, f32)],
+    color: u32,
+    width: f32,
+) -> JResult<()> {
+    if trail.len() < 2 {
+        return Ok(());
+    }
+    let mut coords: Vec<f32> = Vec::with_capacity((trail.len() - 1) * 4);
+    for w in trail.windows(2) {
+        coords.extend_from_slice(&[w[0].0, w[0].1, w[1].0, w[1].1]);
+    }
+    let arr = env.new_float_array(coords.len() as i32)?;
+    env.set_float_array_region(&arr, 0, &coords)?;
+    let arr_obj = JObject::from(arr);
+
+    set_color(env, paint, color)?;
+    env.call_method(paint, "setStrokeWidth", "(F)V", &[JValue::Float(width)])?;
+    // Paint.Cap.ROUND: стыки звеньев без щелей.
+    let cap = env
+        .get_static_field(
+            "android/graphics/Paint$Cap",
+            "ROUND",
+            "Landroid/graphics/Paint$Cap;",
+        )?
+        .l()?;
+    env.call_method(
+        paint,
+        "setStrokeCap",
+        "(Landroid/graphics/Paint$Cap;)V",
+        &[JValue::Object(&cap)],
+    )?;
+    env.call_method(
+        canvas,
+        "drawLines",
+        "([FLandroid/graphics/Paint;)V",
+        &[JValue::Object(&arr_obj), JValue::Object(paint.as_obj())],
+    )?;
+    let _ = env.delete_local_ref(arr_obj);
+    Ok(())
+}
+
 fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
     let (frame, paint) = {
         let g = lock();
@@ -395,6 +455,16 @@ fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
             draw_text(env, canvas, &paint, key.hint.as_str(), hint_x, hint_y)?;
         }
     }
+
+    // Линия свайпа — поверх клавиш.
+    draw_trail(
+        env,
+        canvas,
+        &paint,
+        &frame.trail,
+        frame.trail_color,
+        frame.trail_width,
+    )?;
     Ok(())
 }
 

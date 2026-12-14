@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (14.12)
 
 import android.graphics.Canvas
 
@@ -21,6 +21,9 @@ object Native {
 
     /** Язык раскладки: код как в Rust (0 — русский, 1 — English). true — раскладка изменилась. */
     @JvmStatic external fun setLang(code: Int): Boolean
+
+    /** Ставить ли пробел после слова, введённого свайпом (настройка «Ставить пробел автоматически»). */
+    @JvmStatic external fun setAutoSpace(enabled: Boolean)
 
     /** Словарь языка из текста файла dict/<язык>.txt. Возвращает число слов (0 — ошибка). */
     @JvmStatic external fun dictLoad(lang: Int, text: String): Int
