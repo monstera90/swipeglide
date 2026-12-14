@@ -1,6 +1,6 @@
-# Версия: 1.0 (14.12)
+# Версия: 1.1 (14.12)
 # Чёрный список для английского словаря (формат — как в blocklist_ru.txt, слова в нижнем регистре).
-# Список «лучшее усилие»: дополняйте по мере необходимости.
+# Список «лучшее усилие»: дополняйте по мере необходимости. После правки: python3 tools/test_blocklist.py
 fuck
 shit
 ^cunt
@@ -20,3 +20,23 @@ bollocks
 ^pricks?$
 ^ass(?:es|hole|holes|wipe)?$
 ^piss(?:ed|es|ing|y)?$
+^cocks?$
+^cocksuck
+^tits?$
+^titt(?:y|ies)$
+^cum(?:s|ming|shot)?$
+^jizz
+^dildos?$
+^(?:hand|blow)jobs?$
+^arse(?:s|hole|holes)?$
+^douche(?:bag|bags)?$
+^turds?$
+^skank
+^boners?$
+^nutsack
+^ballsack
+^retard(?:s|ed)?$
+^tranny$
+^trannies$
+^dykes?$
+^spics?$
