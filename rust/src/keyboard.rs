@@ -1,4 +1,4 @@
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -8,9 +8,14 @@
 //! в поле ввода) и [`Frame`] (что нарисовать). Android-слой в `android.rs`
 //! только исполняет эффекты и рисует кадр.
 //!
-//! Задел под glide-ввод: в `TouchAction::Move` палец, ушедший с клавиши,
-//! сейчас просто отменяет нажатие. Именно здесь позже собирается траектория жеста.
+//! Glide-ввод (свайп): палец, начавший на букве и вышедший за её клавишу, больше не
+//! вводит эту букву. Пока он движется, копится траектория (`GlidePoint`: x, y, время),
+//! а при отпускании её разбирает `decoder` по словарю текущего языка, и в поле уходит
+//! лучшее слово и пробел. Нет словаря или подходящего слова — не вводится ничего.
+//! Свайп по пробелу (смена языка) и долгое нажатие («ё», «ъ») работают как раньше.
 
+use crate::decoder;
+use crate::dictionary::{self, Dictionary};
 use crate::layout::{self, Key, KeyKind, Lang};
 
 pub const KEYCODE_ENTER: i32 = 66;
@@ -32,6 +37,8 @@ pub const REPEAT_INTERVAL_MS: i64 = 50;
 pub const LONG_PRESS_MS: i64 = 350;
 /// Горизонтальный свайп по пробелу (dp), после которого меняется язык.
 pub const LANG_SWIPE_DP: f32 = 40.0;
+/// Сколько точек траектории свайпа хранить (защита от бесконечного жеста).
+pub const MAX_GLIDE_POINTS: usize = 2000;
 
 pub const COLOR_BG: u32 = 0xFF20_2124;
 pub const COLOR_KEY: u32 = 0xFF3C_4043;
@@ -60,6 +67,22 @@ impl Rect {
     pub fn center_y(&self) -> f32 {
         (self.top + self.bottom) / 2.0
     }
+}
+
+/// Одна точка траектории свайпа: координаты (px) и время события (мс, uptime).
+/// Время декодеру пока не нужно: оно пригодится тренажёру (запись траекторий).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlidePoint {
+    pub x: f32,
+    pub y: f32,
+    pub t: i64,
+}
+
+/// Свайп в процессе: палец `id` начал на букве; `active` — он уже вышел за её клавишу.
+struct Glide {
+    id: i32,
+    active: bool,
+    points: Vec<GlidePoint>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +171,11 @@ pub struct Keyboard {
     long_press: Option<(i32, usize, i64)>,
     /// (id пальца, x в момент касания): палец лежит на пробеле, возможен свайп языка.
     space_anchor: Option<(i32, f32)>,
+    /// Траектория пальца, начавшего на букве (одна за раз).
+    glide: Option<Glide>,
+    /// Словарь для тестов: подменяет общее хранилище, чтобы тесты не мешали друг другу.
+    #[cfg(test)]
+    test_dict: Option<Dictionary>,
 }
 
 impl Keyboard {
@@ -171,6 +199,9 @@ impl Keyboard {
             repeat_due: 0,
             long_press: None,
             space_anchor: None,
+            glide: None,
+            #[cfg(test)]
+            test_dict: None,
         }
     }
 
@@ -231,6 +262,7 @@ impl Keyboard {
         self.stop_repeat();
         self.long_press = None;
         self.space_anchor = None;
+        self.glide = None;
         self.symbols = false;
         self.shift = Shift::Off;
         self.ime_options = ime_options;
@@ -241,6 +273,7 @@ impl Keyboard {
         self.pressed.clear();
         self.long_press = None;
         self.space_anchor = None;
+        self.glide = None;
         let mut out: Vec<KeyRect> = Vec::new();
         if self.width > 0.0 {
             let rh = self.row_height();
@@ -419,10 +452,22 @@ impl Keyboard {
                         self.long_press = Some((id, idx, now + LONG_PRESS_MS));
                         out.start_tick = true;
                     }
+                    if self.glide.is_none() && self.starts_glide(idx) {
+                        self.glide = Some(Glide {
+                            id,
+                            active: false,
+                            points: vec![GlidePoint { x, y, t: now }],
+                        });
+                    }
                     out.invalidate = true;
                 }
             }
             TouchAction::Move => {
+                if let Some(g) = self.glide.as_mut() {
+                    if g.id == id && g.points.len() < MAX_GLIDE_POINTS {
+                        g.points.push(GlidePoint { x, y, t: now });
+                    }
+                }
                 if let Some(pos) = self.pressed.iter().position(|p| p.0 == id) {
                     let idx = self.pressed[pos].1;
                     let kind = self.rects[idx].key.kind;
@@ -454,6 +499,12 @@ impl Keyboard {
                         let current = self.key_at(x, y);
                         if current != Some(idx) {
                             self.pressed.remove(pos);
+                            // Палец ушёл с буквы: это свайп (если он начался на букве).
+                            if let Some(g) = self.glide.as_mut() {
+                                if g.id == id {
+                                    g.active = true;
+                                }
+                            }
                             if self.repeat_pointer == Some(id) {
                                 self.stop_repeat();
                             }
@@ -466,6 +517,11 @@ impl Keyboard {
                 }
             }
             TouchAction::Up => {
+                let glide = if matches!(&self.glide, Some(g) if g.id == id) {
+                    self.glide.take()
+                } else {
+                    None
+                };
                 if self.repeat_pointer == Some(id) {
                     self.stop_repeat();
                 }
@@ -481,6 +537,15 @@ impl Keyboard {
                         self.key_up(idx, fx);
                     }
                 }
+                // Закончился свайп: слово по траектории (короткое касание сюда не попадает).
+                if let Some(mut g) = glide {
+                    if g.active {
+                        if g.points.len() < MAX_GLIDE_POINTS {
+                            g.points.push(GlidePoint { x, y, t: now });
+                        }
+                        self.finish_glide(&g.points, fx);
+                    }
+                }
                 // Перерисовать всегда: после долгого нажатия или смены языка палец ещё держит «пустое» место.
                 out.invalidate = true;
             }
@@ -488,6 +553,7 @@ impl Keyboard {
                 self.stop_repeat();
                 self.long_press = None;
                 self.space_anchor = None;
+                self.glide = None;
                 self.pressed.clear();
                 out.invalidate = true;
             }
@@ -522,6 +588,9 @@ impl Keyboard {
         }
         // Клавишу «отпускаем» без ввода основной буквы: при поднятии пальца ничего не добавится.
         self.pressed.retain(|p| p.0 != id);
+        if matches!(&self.glide, Some(g) if g.id == id) {
+            self.glide = None;
+        }
         let text = if self.shift != Shift::Off {
             alt.to_uppercase().collect::<String>()
         } else {
@@ -532,6 +601,97 @@ impl Keyboard {
         if self.shift == Shift::Once {
             self.shift = Shift::Off;
         }
+    }
+
+    /// Может ли касание этой клавиши стать началом свайпа: только буква алфавита на
+    /// буквенной раскладке (не цифры, не знаки препинания, не служебные клавиши).
+    fn starts_glide(&self, idx: usize) -> bool {
+        if self.symbols {
+            return false;
+        }
+        self.starts_glide_key(&self.rects[idx].key)
+    }
+
+    /// Центры букв текущей раскладки и ширина клавиши для декодера свайпа.
+    /// `None` на раскладке символов или пока клавиатура без размеров.
+    pub fn glide_geometry(&self) -> Option<decoder::Geometry> {
+        if self.symbols {
+            return None;
+        }
+        let mut keys: Vec<(char, f32, f32)> = Vec::new();
+        let mut unit = 0.0f32;
+        for kr in &self.rects {
+            if !self.starts_glide_key(&kr.key) {
+                continue;
+            }
+            let (x, y) = (kr.hit.center_x(), kr.hit.center_y());
+            if unit <= 0.0 {
+                unit = kr.hit.right - kr.hit.left;
+            }
+            for c in kr.key.label.chars().flat_map(|c| c.to_lowercase()) {
+                keys.push((c, x, y));
+            }
+            // «ё» — на «е», «ъ» — на «ь»: у слова тот же путь, что и без них.
+            if let Some(alt) = kr.key.alt {
+                for c in alt.to_lowercase() {
+                    keys.push((c, x, y));
+                }
+            }
+        }
+        if keys.is_empty() || unit <= 0.0 {
+            None
+        } else {
+            Some(decoder::Geometry::new(&keys, unit))
+        }
+    }
+
+    /// Буква алфавита (а не «,», «.» и не служебная клавиша).
+    fn starts_glide_key(&self, key: &Key) -> bool {
+        key.kind == KeyKind::Char && key.label.chars().next().map_or(false, |c| c.is_alphabetic())
+    }
+
+    #[cfg(test)]
+    fn test_dictionary(&self) -> Option<&Dictionary> {
+        self.test_dict.as_ref()
+    }
+
+    #[cfg(not(test))]
+    fn test_dictionary(&self) -> Option<&Dictionary> {
+        None
+    }
+
+    /// Лучшее слово словаря текущего языка для траектории.
+    fn decode_glide(&self, geo: &decoder::Geometry, pts: &[(f32, f32)]) -> Option<String> {
+        if let Some(dict) = self.test_dictionary() {
+            return decoder::best(geo, dict, pts);
+        }
+        dictionary::with(self.lang, |d| d.and_then(|d| decoder::best(geo, d, pts)))
+    }
+
+    /// Свайп закончен: ввести лучшее слово и пробел (с учётом Shift).
+    fn finish_glide(&mut self, points: &[GlidePoint], fx: &mut Vec<Effect>) {
+        let Some(geo) = self.glide_geometry() else {
+            return;
+        };
+        let pts: Vec<(f32, f32)> = points.iter().map(|p| (p.x, p.y)).collect();
+        let Some(word) = self.decode_glide(&geo, &pts) else {
+            return;
+        };
+        let text = match self.shift {
+            Shift::Off => word,
+            Shift::Once => {
+                let mut cs = word.chars();
+                match cs.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + cs.as_str(),
+                    None => String::new(),
+                }
+            }
+            Shift::Caps => word.to_uppercase(),
+        };
+        if self.shift == Shift::Once {
+            self.shift = Shift::Off;
+        }
+        fx.push(Effect::Commit(format!("{} ", text)));
     }
 
     fn key_up(&mut self, idx: usize, fx: &mut Vec<Effect>) {
@@ -894,5 +1054,203 @@ mod tests {
         assert_eq!(hint_of(&k, "а"), "");
         tap(&mut k, "⇧");
         assert_eq!(hint_of(&k, "ь"), "Ъ");
+    }
+
+    // ------------------------------------------------------------ свайп (glide-ввод)
+
+    fn dict_of(words: &[(&str, u32)]) -> Dictionary {
+        let text: String = words.iter().map(|(w, f)| format!("{}\t{}\n", w, f)).collect();
+        Dictionary::parse(&text)
+    }
+
+    fn only_commits(fx: &[Effect]) -> Vec<Effect> {
+        fx.iter()
+            .filter(|e| matches!(e, Effect::Commit(_)))
+            .cloned()
+            .collect()
+    }
+
+    /// Палец идёт по центрам клавиш `labels`, события через каждые ~8 px.
+    fn glide_moves(k: &mut Keyboard, id: i32, labels: &[&str], t0: i64, fx: &mut Vec<Effect>) -> i64 {
+        let pts: Vec<(f32, f32)> = labels.iter().map(|l| center(k, l)).collect();
+        let mut t = t0;
+        for w in pts.windows(2) {
+            let seg = ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+            let n = ((seg / 8.0) as usize).max(1);
+            for i in 1..=n {
+                let f = i as f32 / n as f32;
+                let x = w[0].0 + (w[1].0 - w[0].0) * f;
+                let y = w[0].1 + (w[1].1 - w[0].1) * f;
+                k.touch(TouchAction::Move, id, x, y, t, fx);
+                t += 5;
+            }
+        }
+        t
+    }
+
+    /// Целый свайп: касание первой клавиши, движение по остальным, отпускание на последней.
+    fn glide(k: &mut Keyboard, labels: &[&str]) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        let first = center(k, labels[0]);
+        let last = center(k, labels[labels.len() - 1]);
+        k.touch(TouchAction::Down, 1, first.0, first.1, 0, &mut fx);
+        let t = glide_moves(k, 1, labels, 1, &mut fx);
+        k.touch(TouchAction::Up, 1, last.0, last.1, t, &mut fx);
+        fx
+    }
+
+    fn kb_with_dict(lang: Lang, words: &[(&str, u32)]) -> Keyboard {
+        let mut k = kb_lang(lang);
+        k.test_dict = Some(dict_of(words));
+        k
+    }
+
+    const EN_WORDS: [(&str, u32); 5] = [
+        ("hello", 1000),
+        ("help", 1000),
+        ("hell", 1000),
+        ("halo", 500),
+        ("jello", 100),
+    ];
+
+    #[test]
+    fn glide_types_best_word_and_space() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
+        assert_eq!(only_commits(&fx), vec![commit("hello ")], "ни одной отдельной буквы");
+    }
+
+    #[test]
+    fn glide_in_russian() {
+        let mut k = kb_with_dict(
+            Lang::Ru,
+            &[("привет", 1000), ("приказ", 500), ("пока", 2000), ("прогон", 100)],
+        );
+        let fx = glide(&mut k, &["п", "р", "и", "в", "е", "т"]);
+        assert_eq!(only_commits(&fx), vec![commit("привет ")]);
+    }
+
+    #[test]
+    fn glide_with_shift_once_capitalizes_and_resets_shift() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        tap(&mut k, "⇧");
+        let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
+        assert_eq!(only_commits(&fx), vec![commit("Hello ")]);
+        assert!(tap(&mut k, "q").contains(&commit("q")), "Shift сброшен");
+    }
+
+    #[test]
+    fn glide_with_caps_uppercases_word() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        tap(&mut k, "⇧");
+        tap(&mut k, "⇧");
+        let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
+        assert_eq!(only_commits(&fx), vec![commit("HELLO ")]);
+        assert!(tap(&mut k, "q").contains(&commit("Q")), "Caps остался");
+    }
+
+    #[test]
+    fn glide_without_dictionary_types_nothing() {
+        // Английского словаря в общем хранилище в тестах нет.
+        let mut k = kb_lang(Lang::En);
+        let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
+        assert!(only_commits(&fx).is_empty());
+    }
+
+    #[test]
+    fn glide_without_matching_word_types_nothing() {
+        let mut k = kb_with_dict(Lang::En, &[("quiz", 1000), ("zap", 1000)]);
+        let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
+        assert!(only_commits(&fx).is_empty());
+    }
+
+    #[test]
+    fn tap_with_tiny_wiggle_still_types_letter() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        let (x, y) = center(&k, "h");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.touch(TouchAction::Move, 1, x + 4.0, y + 2.0, 5, &mut fx);
+        k.touch(TouchAction::Up, 1, x + 4.0, y + 2.0, 10, &mut fx);
+        assert_eq!(only_commits(&fx), vec![commit("h")]);
+    }
+
+    #[test]
+    fn glide_is_not_a_tap_on_the_first_letter() {
+        let mut k = kb_with_dict(Lang::En, &[("it", 1000)]);
+        let fx = glide(&mut k, &["i", "t"]);
+        assert_eq!(only_commits(&fx), vec![commit("it ")], "ни «i», ни «t» отдельно");
+    }
+
+    #[test]
+    fn glide_on_symbols_layout_does_nothing() {
+        let mut k = kb_with_dict(Lang::En, &[("it", 1000)]);
+        tap(&mut k, "?123");
+        let fx = glide(&mut k, &["1", "2", "3"]);
+        assert!(only_commits(&fx).is_empty());
+    }
+
+    #[test]
+    fn glide_does_not_start_on_punctuation_or_space() {
+        let mut k = kb_with_dict(Lang::En, &[("nm", 1000), ("mn", 1000)]);
+        let fx = glide(&mut k, &[",", "m", "n"]);
+        assert!(only_commits(&fx).is_empty());
+        let fx = glide(&mut k, &[".", "n", "m"]);
+        assert!(only_commits(&fx).is_empty());
+    }
+
+    #[test]
+    fn cancel_drops_glide() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        let (x, y) = center(&k, "h");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        let t = glide_moves(&mut k, 1, &["h", "e", "l", "l", "o"], 1, &mut fx);
+        k.touch(TouchAction::Cancel, 1, x, y, t, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y, t + 5, &mut fx);
+        assert!(only_commits(&fx).is_empty());
+    }
+
+    #[test]
+    fn second_finger_can_type_during_glide() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        let mut fx = Vec::new();
+        let (hx, hy) = center(&k, "h");
+        let (ax, ay) = center(&k, "a");
+        let (ox, oy) = center(&k, "o");
+        k.touch(TouchAction::Down, 1, hx, hy, 0, &mut fx);
+        let t = glide_moves(&mut k, 1, &["h", "e"], 1, &mut fx);
+        k.touch(TouchAction::Down, 2, ax, ay, t, &mut fx);
+        k.touch(TouchAction::Up, 2, ax, ay, t + 5, &mut fx);
+        let t = glide_moves(&mut k, 1, &["e", "l", "l", "o"], t + 10, &mut fx);
+        k.touch(TouchAction::Up, 1, ox, oy, t, &mut fx);
+        assert_eq!(only_commits(&fx), vec![commit("a"), commit("hello ")]);
+    }
+
+    #[test]
+    fn long_press_is_not_glide() {
+        let mut k = kb_with_dict(Lang::Ru, &[("еж", 1000)]);
+        let (x, y) = center(&k, "е");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.tick(LONG_PRESS_MS, &mut fx);
+        assert!(fx.contains(&commit("ё")));
+        let (jx, jy) = center(&k, "ж");
+        k.touch(TouchAction::Move, 1, jx, jy, LONG_PRESS_MS + 10, &mut fx);
+        k.touch(TouchAction::Up, 1, jx, jy, LONG_PRESS_MS + 20, &mut fx);
+        assert_eq!(only_commits(&fx), vec![commit("ё")], "после долгого нажатия слова нет");
+    }
+
+    #[test]
+    fn glide_geometry_has_letters_and_alts() {
+        let k = kb_lang(Lang::Ru);
+        let geo = k.glide_geometry().expect("геометрия");
+        assert!(geo.unit() > 0.0);
+        assert_eq!(geo.center('ё'), geo.center('е'));
+        assert!(geo.center('й').is_some());
+        assert!(geo.center(',').is_none(), "запятая — не буква");
+        let mut k = kb_lang(Lang::En);
+        tap(&mut k, "?123");
+        assert!(k.glide_geometry().is_none(), "на символах свайпа нет");
     }
 }

@@ -1,4 +1,4 @@
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (14.12)
 //! Словари: разбор файлов `dict/<язык>.txt` и общее хранилище в процессе.
 //!
 //! Формат файла (его пишет `tools/build_dict.py`): «слово<TAB>частота» на строку, строки,
@@ -56,6 +56,11 @@ impl Dictionary {
 
     pub fn contains(&self, word: &str) -> bool {
         self.freq.contains_key(word)
+    }
+
+    /// Все слова с частотами (порядок не определён). Нужен декодеру свайпа.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, u32)> + '_ {
+        self.freq.iter().map(|(w, f)| (w.as_str(), *f))
     }
 }
 
@@ -130,6 +135,14 @@ mod tests {
         assert!(d.contains("мир"));
         assert!(!d.contains("слово"));
         assert_eq!(d.freq("нет такого"), None);
+    }
+
+    #[test]
+    fn iter_lists_all_words_with_frequencies() {
+        let d = Dictionary::parse(SAMPLE);
+        let mut all: Vec<(&str, u32)> = d.iter().collect();
+        all.sort();
+        assert_eq!(all, vec![("дом", 42), ("мир", 500), ("привет", 1000)]);
     }
 
     #[test]
