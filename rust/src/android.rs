@@ -1,4 +1,4 @@
-// Версия: 1.4 (14.12)
+// Версия: 1.5 (14.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -14,7 +14,7 @@ use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 
 use crate::dictionary;
-use crate::keyboard::{Effect, Keyboard, TouchAction};
+use crate::keyboard::{Effect, Keyboard, Rect, TouchAction};
 use crate::layout::Lang;
 use crate::settings;
 
@@ -99,6 +99,14 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                     "onFloatingChanged",
                     "(Z)V",
                     &[JValue::Bool(on as jboolean)],
+                )
+                .map(|_| ()),
+            Effect::FloatMoved(x, y) => env
+                .call_method(
+                    service,
+                    "onFloatMoved",
+                    "(II)V",
+                    &[JValue::Int(x), JValue::Int(y)],
                 )
                 .map(|_| ()),
             Effect::LearnWord(word, lang) => {
@@ -312,16 +320,57 @@ pub extern "system" fn Java_com_swipeglide_Native_setAutoSpace(
 }
 
 /// Плавающий режим клавиатуры (сохранённая настройка; дальше его меняет кнопка в меню настроек).
+/// `true` — режим изменился: высоту окна клавиатуры надо пересчитать.
 #[no_mangle]
 pub extern "system" fn Java_com_swipeglide_Native_setFloating(
     _env: JNIEnv,
     _class: JClass,
     enabled: jboolean,
-) {
-    guard((), || {
-        if let Some(ui) = lock().as_mut() {
-            ui.kb.set_floating(enabled != 0);
-        }
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.set_floating(enabled != 0) as jboolean,
+        None => 0,
+    })
+}
+
+/// Сохранённое положение плавающей панели (тысячные доли, 0…1000). `true` — положение изменилось.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setFloatPos(
+    _env: JNIEnv,
+    _class: JClass,
+    x: jint,
+    y: jint,
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.set_float_pos(x, y) as jboolean,
+        None => 0,
+    })
+}
+
+/// Высота экрана (px). `true` — высоту окна клавиатуры надо пересчитать.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setScreenHeight(
+    _env: JNIEnv,
+    _class: JClass,
+    px: jint,
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.set_screen_height(px) as jboolean,
+        None => 0,
+    })
+}
+
+/// Граница плавающей панели в px (0 — left, 1 — top, 2 — right, 3 — bottom); −1 — режим выключен.
+/// Kotlin по ней задаёт область касаний окна: вне панели касания уходят в приложение.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_panelBound(
+    _env: JNIEnv,
+    _class: JClass,
+    side: jint,
+) -> jint {
+    guard(-1, || match lock().as_ref() {
+        Some(ui) => ui.kb.panel_bound(side),
+        None => -1,
     })
 }
 
@@ -363,7 +412,9 @@ pub extern "system" fn Java_com_swipeglide_Native_touch(
             (outcome, ui.service.clone(), ui.view.clone())
         };
         run_effects(&mut env, &service, &view, effects);
-        (outcome.invalidate as jint) | ((outcome.start_tick as jint) << 1)
+        (outcome.invalidate as jint)
+            | ((outcome.start_tick as jint) << 1)
+            | ((outcome.relayout as jint) << 2)
     })
 }
 
@@ -422,6 +473,30 @@ fn draw_text(
     Ok(())
 }
 
+fn draw_round_rect(
+    env: &mut JNIEnv,
+    canvas: &JObject,
+    paint: &GlobalRef,
+    r: Rect,
+    radius: f32,
+) -> JResult<()> {
+    env.call_method(
+        canvas,
+        "drawRoundRect",
+        "(FFFFFFLandroid/graphics/Paint;)V",
+        &[
+            JValue::Float(r.left),
+            JValue::Float(r.top),
+            JValue::Float(r.right),
+            JValue::Float(r.bottom),
+            JValue::Float(radius),
+            JValue::Float(radius),
+            JValue::Object(paint.as_obj()),
+        ],
+    )
+    .map(|_| ())
+}
+
 /// Линия свайпа за пальцем: одним вызовом `Canvas.drawLines` (звенья — массив float x0,y0,x1,y1…).
 fn draw_trail(
     env: &mut JNIEnv,
@@ -477,20 +552,31 @@ fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
         }
     };
 
-    // Фон.
+    // Фон: всё окно или, в плавающем режиме, только закруглённая панель (остальное прозрачно).
     set_color(env, &paint, frame.bg)?;
-    env.call_method(
-        canvas,
-        "drawRect",
-        "(FFFFLandroid/graphics/Paint;)V",
-        &[
-            JValue::Float(0.0),
-            JValue::Float(0.0),
-            JValue::Float(frame.width),
-            JValue::Float(frame.height),
-            JValue::Object(paint.as_obj()),
-        ],
-    )?;
+    match frame.panel {
+        Some(panel) => draw_round_rect(env, canvas, &paint, panel, frame.panel_corner)?,
+        None => {
+            env.call_method(
+                canvas,
+                "drawRect",
+                "(FFFFLandroid/graphics/Paint;)V",
+                &[
+                    JValue::Float(0.0),
+                    JValue::Float(0.0),
+                    JValue::Float(frame.width),
+                    JValue::Float(frame.height),
+                    JValue::Object(paint.as_obj()),
+                ],
+            )?;
+        }
+    }
+    // Ручка перетаскивания плавающей панели.
+    if let Some(handle) = frame.handle {
+        set_color(env, &paint, frame.handle_color)?;
+        let radius = (handle.bottom - handle.top) / 2.0;
+        draw_round_rect(env, canvas, &paint, handle, radius)?;
+    }
 
     // Метрики шрифта для крупного, мелкого и подсказочного размера: (ascent, descent).
     let mut metrics = [(0.0f32, 0.0f32); 3];

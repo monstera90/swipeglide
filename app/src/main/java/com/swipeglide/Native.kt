@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.3 (14.12)
+// Версия: 1.4 (14.12)
 
 import android.graphics.Canvas
 
@@ -25,8 +25,17 @@ object Native {
     /** Ставить ли пробел после слова, введённого свайпом (настройка «Ставить пробел автоматически»). */
     @JvmStatic external fun setAutoSpace(enabled: Boolean)
 
-    /** Плавающий режим клавиатуры (настройка из Prefs; дальше его меняет кнопка в меню настроек). */
-    @JvmStatic external fun setFloating(enabled: Boolean)
+    /** Плавающий режим клавиатуры (настройка из Prefs; дальше его меняет кнопка в меню настроек). true — режим изменился. */
+    @JvmStatic external fun setFloating(enabled: Boolean): Boolean
+
+    /** Положение плавающей панели, тысячные доли свободного места (x: 0 — слева, y: 0 — сверху). true — изменилось. */
+    @JvmStatic external fun setFloatPos(x: Int, y: Int): Boolean
+
+    /** Высота экрана в px: от неё зависит высота окна клавиатуры в плавающем режиме. true — высоту надо пересчитать. */
+    @JvmStatic external fun setScreenHeight(px: Int): Boolean
+
+    /** Граница плавающей панели в px: 0 — left, 1 — top, 2 — right, 3 — bottom; −1 — режим выключен. */
+    @JvmStatic external fun panelBound(side: Int): Int
 
     /** Словарь языка из текста файла dict/<язык>.txt. Возвращает число слов (0 — ошибка). */
     @JvmStatic external fun dictLoad(lang: Int, text: String): Int
@@ -44,7 +53,8 @@ object Native {
     @JvmStatic external fun setLearning(enabled: Boolean)
     @JvmStatic external fun draw(canvas: Canvas)
 
-    /** action: 0 down, 1 up, 2 move, 3 cancel. Результат: бит 0 — перерисовать, бит 1 — запустить таймер. */
+    /** action: 0 down, 1 up, 2 move, 3 cancel. Результат: бит 0 — перерисовать, бит 1 — запустить таймер,
+     *  бит 2 — панель перетащили: пересчитать область касаний окна. */
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float, time: Long): Int
 
     /** true — таймер повтора нужен и дальше. */

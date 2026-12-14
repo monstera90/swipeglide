@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.1 (13.12)
+// Версия: 1.2 (14.12)
 
 import android.content.Context
 import android.graphics.Canvas
@@ -25,6 +25,7 @@ class KeyboardView(context: Context, service: SwipeGlideService) : View(context)
     init {
         val density = resources.displayMetrics.density
         Native.attach(service, this, density, density * resources.configuration.fontScale)
+        Native.setScreenHeight(screenHeight())
 
         // Android 15+: окно клавиатуры рисуется под навигационной панелью.
         setOnApplyWindowInsetsListener { _, insets ->
@@ -53,8 +54,26 @@ class KeyboardView(context: Context, service: SwipeGlideService) : View(context)
         if (Native.setInset(bottom)) requestLayout()
     }
 
+    /** Высота экрана: окно клавиатуры в плавающем режиме занимает её часть (место для перетаскивания). */
+    private fun screenHeight(): Int {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val h = runCatching {
+                context.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.height()
+            }.getOrDefault(0)
+            if (h > 0) return h
+        }
+        return resources.displayMetrics.heightPixels
+    }
+
+    /** Режим (обычный / плавающий) или положение панели изменились: пересчитать высоту окна и область касаний. */
+    fun onLayoutModeChanged() {
+        requestLayout()
+        invalidate()
+    }
+
     /** Повторно вычислить отступ (при показе клавиатуры, повороте, смене режима навигации). */
     fun refreshInset() {
+        if (Native.setScreenHeight(screenHeight())) requestLayout()
         val fromInsets = if (Build.VERSION.SDK_INT >= 30) {
             rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
         } else {
@@ -131,6 +150,8 @@ class KeyboardView(context: Context, service: SwipeGlideService) : View(context)
             removeCallbacks(ticker)
             postDelayed(ticker, TICK_MS)
         }
+        // Панель перетащили: система должна узнать новую область касаний (SwipeGlideService.onComputeInsets).
+        if ((flags and 4) != 0) requestLayout()
         return true
     }
 

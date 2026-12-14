@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.3 (14.12)
+// Версия: 1.4 (14.12)
 
 import android.content.Context
 
@@ -10,6 +10,8 @@ object Prefs {
     private const val KEY_AUTO_SPACE = "auto_space"
     private const val KEY_LEARN_WORDS = "learn_words"
     private const val KEY_FLOATING = "floating"
+    private const val KEY_FLOAT_X = "float_x"
+    private const val KEY_FLOAT_Y = "float_y"
 
     /** Код языка как в Rust (layout::Lang::code): 0 — русский (по умолчанию), 1 — English. */
     fun lang(context: Context): Int =
@@ -41,5 +43,18 @@ object Prefs {
 
     fun setFloating(context: Context, enabled: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_FLOATING, enabled).apply()
+    }
+
+    /** Положение плавающей панели по горизонтали, тысячные доли свободного места (500 — по центру). */
+    fun floatX(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(KEY_FLOAT_X, 500)
+
+    /** Положение плавающей панели по вертикали, тысячные доли свободного места (1000 — внизу). */
+    fun floatY(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(KEY_FLOAT_Y, 1000)
+
+    fun setFloatPos(context: Context, x: Int, y: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_FLOAT_X, x).putInt(KEY_FLOAT_Y, y).apply()
     }
 }

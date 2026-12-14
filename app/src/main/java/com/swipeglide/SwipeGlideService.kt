@@ -1,7 +1,8 @@
 package com.swipeglide
-// Версия: 2.4 (14.12)
+// Версия: 2.5 (14.12)
 
 import android.inputmethodservice.InputMethodService
+import android.inputmethodservice.InputMethodService.Insets
 import android.graphics.Color
 import android.os.Build
 import android.text.InputType
@@ -11,8 +12,8 @@ import android.view.inputmethod.EditorInfo
 
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
- * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [sendKey], [editorAction], [onLangChanged]
- * и [onFloatingChanged].
+ * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [sendKey], [editorAction], [onLangChanged],
+ * [onFloatingChanged] и [onFloatMoved].
  */
 class SwipeGlideService : InputMethodService() {
 
@@ -34,6 +35,7 @@ class SwipeGlideService : InputMethodService() {
         Native.setLang(Prefs.lang(this))
         Native.setAutoSpace(Prefs.autoSpace(this))
         Native.setFloating(Prefs.floating(this))
+        Native.setFloatPos(Prefs.floatX(this), Prefs.floatY(this))
         keyboard = view
         return view
     }
@@ -42,6 +44,10 @@ class SwipeGlideService : InputMethodService() {
         super.onStartInputView(info, restarting)
         // Галочки могли переключить на экране настроек, пока клавиатура была скрыта.
         Native.setAutoSpace(Prefs.autoSpace(this))
+        // Режим и положение панели могли измениться, пока клавиатура была скрыта.
+        val modeChanged = Native.setFloating(Prefs.floating(this))
+        val posChanged = Native.setFloatPos(Prefs.floatX(this), Prefs.floatY(this))
+        if (modeChanged || posChanged) keyboard?.onLayoutModeChanged()
         Native.setLearning(Prefs.learnWords(this) && canLearn(info))
         // Без информации о поле Enter всегда вставляет перевод строки.
         Native.reset(info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION)
@@ -72,8 +78,10 @@ class SwipeGlideService : InputMethodService() {
     private fun navBarDark() {
         runCatching {
             val w = window?.window ?: return
-            w.navigationBarColor = NAV_BAR_COLOR
-            if (Build.VERSION.SDK_INT >= 28) w.navigationBarDividerColor = NAV_BAR_COLOR
+            // В плавающем режиме клавиатура не занимает низ экрана: панель навигации прозрачная.
+            val color = if (Prefs.floating(this)) Color.TRANSPARENT else NAV_BAR_COLOR
+            w.navigationBarColor = color
+            if (Build.VERSION.SDK_INT >= 28) w.navigationBarDividerColor = color
             if (Build.VERSION.SDK_INT >= 29) w.isNavigationBarContrastEnforced = false
         }
     }
@@ -92,6 +100,30 @@ class SwipeGlideService : InputMethodService() {
 
     // Без полноэкранного режима в ландшафте.
     override fun onEvaluateFullscreenMode(): Boolean = false
+
+    /**
+     * Плавающий режим: окно клавиатуры выше панели, но приложение не сдвигается (клавиатура «ничего не
+     * занимает»), а касаниям вне панели система даёт пройти в приложение — область касаний равна панели.
+     * Границы панели считает Rust (Native.panelBound); без плавающего режима всё как обычно.
+     */
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        val view = keyboard ?: return
+        val left = Native.panelBound(0)
+        if (left < 0) return
+        val loc = IntArray(2)
+        view.getLocationInWindow(loc)
+        val bottom = loc[1] + view.height
+        outInsets.contentTopInsets = bottom
+        outInsets.visibleTopInsets = bottom
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(
+            loc[0] + left,
+            loc[1] + Native.panelBound(1),
+            loc[0] + Native.panelBound(2),
+            loc[1] + Native.panelBound(3),
+        )
+    }
 
     // Вызывается из Rust.
     fun commit(text: String) {
@@ -123,6 +155,14 @@ class SwipeGlideService : InputMethodService() {
     /** Плавающий режим включили или выключили кнопкой в меню настроек: запоминаем выбор. */
     fun onFloatingChanged(enabled: Boolean) {
         Prefs.setFloating(this, enabled)
+        navBarDark()
+        // Высота окна клавиатуры и область касаний в новом режиме другие.
+        keyboard?.onLayoutModeChanged()
+    }
+
+    /** Панель перетащили: запоминаем положение (тысячные доли свободного места). */
+    fun onFloatMoved(x: Int, y: Int) {
+        Prefs.setFloatPos(this, x, y)
     }
 
     /** Запомнено новое слово: сохраняем личный словарь в файлы (вызывается из Rust). */

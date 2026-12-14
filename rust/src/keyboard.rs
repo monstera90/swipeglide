@@ -1,4 +1,4 @@
-// Версия: 1.5 (14.12)
+// Версия: 1.6 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -20,6 +20,13 @@
 //! дополнительное меню (`menu`) с квадратной кнопкой, которая включает и выключает плавающий
 //! режим (`floating`; выбор уходит наружу эффектом `Effect::FloatingChanged`). Кнопка «←»
 //! возвращает на раскладку знаков.
+//!
+//! Плавающий режим: клавиатура — узкая панель (`panel_rect`) с ручкой сверху, которую можно
+//! перетащить в любое место окна клавиатуры. Окно клавиатуры в этом режиме выше самой панели
+//! (`height_px`), вне панели оно прозрачно и пропускает касания к приложению: Kotlin берёт границы
+//! панели через `panel_bound` и отдаёт их системе областью касаний. Положение хранится долями
+//! свободного места (`float_fx`, `float_fy`: 0…1000 — слева направо, сверху вниз) и после
+//! перетаскивания уходит наружу эффектом `Effect::FloatMoved`.
 
 use crate::decoder;
 use crate::dictionary::{self, Dictionary};
@@ -46,6 +53,15 @@ pub const REPEAT_INTERVAL_MS: i64 = 50;
 pub const LONG_PRESS_MS: i64 = 350;
 /// Горизонтальный свайп по пробелу (dp), после которого меняется язык.
 pub const LANG_SWIPE_DP: f32 = 40.0;
+/// Плавающая панель: ширина не больше этой (dp) и не больше доли ширины экрана.
+pub const FLOAT_MAX_WIDTH_DP: f32 = 480.0;
+pub const FLOAT_WIDTH_FRACTION: f32 = 0.9;
+/// Высота ручки над рядами клавиш (dp).
+pub const FLOAT_HANDLE_DP: f32 = 24.0;
+/// Какую долю высоты экрана занимает окно клавиатуры в плавающем режиме (место для перетаскивания).
+pub const FLOAT_AREA_FRACTION: f32 = 0.7;
+/// Зазор между нижним краем панели и краем окна (dp).
+pub const FLOAT_BOTTOM_GAP_DP: f32 = 6.0;
 /// Слова короче или длиннее не запоминаются в личный словарь (буквы).
 pub const MIN_LEARN_LEN: usize = 3;
 pub const MAX_LEARN_LEN: usize = 30;
@@ -60,6 +76,8 @@ pub const COLOR_KEY_ACCENT: u32 = 0xFF1E_88E5;
 pub const COLOR_TEXT: u32 = 0xFFFF_FFFF;
 /// Приглушённый цвет подсказки долгого нажатия в углу клавиши.
 pub const COLOR_HINT: u32 = 0x99FF_FFFF;
+/// Цвет ручки плавающей панели.
+pub const COLOR_HANDLE: u32 = 0x99FF_FFFF;
 /// Цвет линии, которую рисует свайп за пальцем (непрозрачный: полупрозрачные звенья
 /// в местах наложения давали бы тёмные пятна).
 pub const COLOR_TRAIL: u32 = 0xFF8A_B4F8;
@@ -137,12 +155,16 @@ pub enum Effect {
     LearnWord(String, i32),
     /// Плавающий режим включён или выключен кнопкой в меню настроек: Android сохраняет выбор.
     FloatingChanged(bool),
+    /// Панель перетащили: положение в тысячных долях свободного места (x, y), Android сохраняет его.
+    FloatMoved(i32, i32),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub invalidate: bool,
     pub start_tick: bool,
+    /// Положение панели изменилось: Android должен пересчитать область касаний окна.
+    pub relayout: bool,
 }
 
 pub struct DrawKey {
@@ -170,6 +192,19 @@ pub struct Frame {
     pub trail: Vec<(f32, f32)>,
     pub trail_color: u32,
     pub trail_width: f32,
+    /// Плавающая панель (фон с закруглением); `None` — клавиатура на всю ширину, фон заливает всё окно.
+    pub panel: Option<Rect>,
+    pub panel_corner: f32,
+    /// Ручка перетаскивания (рисуется «таблеткой»); `None` — не плавающий режим.
+    pub handle: Option<Rect>,
+    pub handle_color: u32,
+}
+
+/// Перетаскивание панели: палец `id` держит ручку, `dx`/`dy` — смещение пальца от левого верхнего угла.
+struct Drag {
+    id: i32,
+    dx: f32,
+    dy: f32,
 }
 
 struct KeyRect {
@@ -189,6 +224,13 @@ pub struct Keyboard {
     menu: bool,
     /// Плавающий режим включён.
     floating: bool,
+    /// Положение плавающей панели: доли свободного места по горизонтали и вертикали (0…1).
+    float_fx: f32,
+    float_fy: f32,
+    /// Высота экрана (px): от неё зависит высота окна клавиатуры в плавающем режиме.
+    screen_h: f32,
+    /// Перетаскивание панели в процессе.
+    drag: Option<Drag>,
     lang: Lang,
     shift: Shift,
     ime_options: i32,
@@ -235,6 +277,10 @@ impl Keyboard {
             symbols: false,
             menu: false,
             floating: false,
+            float_fx: 0.5,
+            float_fy: 1.0,
+            screen_h: 0.0,
+            drag: None,
             lang: Lang::Ru,
             shift: Shift::Off,
             ime_options: IME_FLAG_NO_ENTER_ACTION,
@@ -275,8 +321,136 @@ impl Keyboard {
     }
 
     /// Плавающий режим включён (при старте — из сохранённых настроек, дальше — кнопкой в меню).
-    pub fn set_floating(&mut self, on: bool) {
+    /// `true`, если режим изменился (раскладка перестроена, высота окна другая).
+    pub fn set_floating(&mut self, on: bool) -> bool {
+        if self.floating == on {
+            return false;
+        }
         self.floating = on;
+        self.drag = None;
+        self.rebuild_rects();
+        true
+    }
+
+    /// Положение панели из сохранённых настроек (тысячные доли, 0…1000). `true` — положение изменилось.
+    pub fn set_float_pos(&mut self, x: i32, y: i32) -> bool {
+        let fx = (x.clamp(0, 1000) as f32) / 1000.0;
+        let fy = (y.clamp(0, 1000) as f32) / 1000.0;
+        if (fx - self.float_fx).abs() < 1e-6 && (fy - self.float_fy).abs() < 1e-6 {
+            return false;
+        }
+        self.float_fx = fx;
+        self.float_fy = fy;
+        self.rebuild_rects();
+        true
+    }
+
+    /// Высота экрана в px (нужна, чтобы окно клавиатуры в плавающем режиме было достаточно высоким).
+    /// `true` — значение изменилось и высоту view надо пересчитать.
+    pub fn set_screen_height(&mut self, px: i32) -> bool {
+        let v = px.max(0) as f32;
+        if (v - self.screen_h).abs() < f32::EPSILON {
+            return false;
+        }
+        self.screen_h = v;
+        self.floating
+    }
+
+    fn float_handle_h(&self) -> f32 {
+        FLOAT_HANDLE_DP * self.density
+    }
+
+    fn float_bottom_reserve(&self) -> f32 {
+        self.bottom_inset + FLOAT_BOTTOM_GAP_DP * self.density
+    }
+
+    /// Ширина плавающей панели.
+    fn float_width(&self) -> f32 {
+        let wide = (self.width * FLOAT_WIDTH_FRACTION).min(FLOAT_MAX_WIDTH_DP * self.density);
+        wide.min(self.width).max(0.0)
+    }
+
+    /// Высота плавающей панели: ручка, ряды и отступы.
+    fn float_total_h(&self) -> f32 {
+        self.float_handle_h() + self.row_height() * self.letters.len() as f32 + self.v_pad() * 2.0
+    }
+
+    /// Плавающая панель целиком (с ручкой) в координатах view; `None`, если режим выключен
+    /// или у клавиатуры ещё нет размеров.
+    pub fn panel_rect(&self) -> Option<Rect> {
+        if !self.floating || self.width <= 0.0 || self.height <= 0.0 {
+            return None;
+        }
+        let w = self.float_width();
+        let h = self.float_total_h();
+        let max_left = (self.width - w).max(0.0);
+        let max_top = (self.height - h - self.float_bottom_reserve()).max(0.0);
+        let left = self.float_fx.clamp(0.0, 1.0) * max_left;
+        let top = self.float_fy.clamp(0.0, 1.0) * max_top;
+        Some(Rect {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        })
+    }
+
+    /// Область ручки перетаскивания (верхняя полоса панели).
+    fn handle_rect(&self) -> Option<Rect> {
+        let p = self.panel_rect()?;
+        Some(Rect {
+            left: p.left,
+            top: p.top,
+            right: p.right,
+            bottom: p.top + self.float_handle_h(),
+        })
+    }
+
+    /// Граница панели для Kotlin (0 — left, 1 — top, 2 — right, 3 — bottom), px; −1 — не плавающий режим.
+    pub fn panel_bound(&self, side: i32) -> i32 {
+        match self.panel_rect() {
+            Some(r) => match side {
+                0 => r.left.floor() as i32,
+                1 => r.top.floor() as i32,
+                2 => r.right.ceil() as i32,
+                _ => r.bottom.ceil() as i32,
+            },
+            None => -1,
+        }
+    }
+
+    /// Левый верхний угол, ширина клавиш: (x, y, ширина). Без плавающего режима — весь view.
+    fn board(&self) -> (f32, f32, f32) {
+        match self.panel_rect() {
+            Some(p) => (p.left, p.top + self.float_handle_h(), p.right - p.left),
+            None => (0.0, 0.0, self.width),
+        }
+    }
+
+    /// Панель перетащили: новый левый верхний угол (px) переводится в доли свободного места.
+    fn drag_to(&mut self, left: f32, top: f32) {
+        let w = self.float_width();
+        let h = self.float_total_h();
+        let max_left = (self.width - w).max(0.0);
+        let max_top = (self.height - h - self.float_bottom_reserve()).max(0.0);
+        self.float_fx = if max_left > 0.0 {
+            (left / max_left).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        self.float_fy = if max_top > 0.0 {
+            (top / max_top).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.rebuild_rects();
+    }
+
+    fn float_pos_permille(&self) -> (i32, i32) {
+        (
+            (self.float_fx * 1000.0).round() as i32,
+            (self.float_fy * 1000.0).round() as i32,
+        )
     }
 
     pub fn floating(&self) -> bool {
@@ -321,6 +495,11 @@ impl Keyboard {
 
     /// Полная высота view: ряды + отступы + системная навигационная панель.
     pub fn height_px(&self) -> i32 {
+        if self.floating {
+            // Окно выше панели: в нём панель можно перетащить; вне панели оно прозрачно.
+            let need = self.float_total_h() + self.float_bottom_reserve() + 16.0 * self.density;
+            return need.max(self.screen_h * FLOAT_AREA_FRACTION) as i32;
+        }
         (self.row_height() * self.letters.len() as f32 + self.v_pad() * 2.0 + self.bottom_inset)
             as i32
     }
@@ -348,6 +527,7 @@ impl Keyboard {
         self.space_anchor = None;
         self.glide = None;
         self.typed.clear();
+        self.drag = None;
         self.symbols = false;
         self.menu = false;
         self.shift = Shift::Off;
@@ -364,6 +544,7 @@ impl Keyboard {
         if self.menu {
             out = self.menu_rects();
         } else if self.width > 0.0 {
+            let (ox, oy, kw) = self.board();
             let rh = self.row_height();
             let gap = self.gap();
             let rows = if self.symbols {
@@ -373,9 +554,9 @@ impl Keyboard {
             };
             for (r, row) in rows.iter().enumerate() {
                 let total: f32 = row.iter().map(|k| k.weight).sum();
-                let unit = self.width / total;
-                let top = self.v_pad() + r as f32 * rh;
-                let mut x = 0.0f32;
+                let unit = kw / total;
+                let top = oy + self.v_pad() + r as f32 * rh;
+                let mut x = ox;
                 for key in row {
                     let w = unit * key.weight;
                     if key.kind != KeyKind::Spacer {
@@ -409,13 +590,14 @@ impl Keyboard {
         if self.width <= 0.0 {
             return out;
         }
+        let (ox, oy, kw) = self.board();
         let rh = self.row_height();
         let gap = self.gap();
 
         // Квадрат со стороной в высоту ряда без зазора.
         let side = rh - gap;
-        let left = 12.0 * self.density;
-        let top = self.v_pad() + (rh - side) / 2.0;
+        let left = ox + 12.0 * self.density;
+        let top = oy + self.v_pad() + (rh - side) / 2.0;
         out.push(KeyRect {
             key: Key::new("", KeyKind::FloatToggle, 1.0),
             hit: Rect {
@@ -433,20 +615,20 @@ impl Keyboard {
         });
 
         // Нижний ряд: «←» той же ширины, что «ABC» / «?123» (вес 1.5 из 10).
-        let unit = self.width / 10.0;
-        let row_top = self.v_pad() + (self.letters.len() as f32 - 1.0) * rh;
+        let unit = kw / 10.0;
+        let row_top = oy + self.v_pad() + (self.letters.len() as f32 - 1.0) * rh;
         out.push(KeyRect {
             key: Key::new("←", KeyKind::MenuBack, 1.5),
             hit: Rect {
-                left: 0.0,
+                left: ox,
                 top: row_top,
-                right: unit * 1.5,
+                right: ox + unit * 1.5,
                 bottom: row_top + rh,
             },
             rect: Rect {
-                left: gap / 2.0,
+                left: ox + gap / 2.0,
                 top: row_top + gap / 2.0,
-                right: unit * 1.5 - gap / 2.0,
+                right: ox + unit * 1.5 - gap / 2.0,
                 bottom: row_top + rh - gap / 2.0,
             },
         });
@@ -463,12 +645,13 @@ impl Keyboard {
             .iter()
             .find(|kr| kr.key.kind == KeyKind::FloatToggle)?;
         let gap = self.gap();
+        let (ox, _, kw) = self.board();
         let left = toggle.rect.right + gap * 2.0;
         Some(DrawKey {
             rect: Rect {
                 left,
                 top: toggle.rect.top,
-                right: left + self.width * 0.45,
+                right: (left + kw * 0.5).min(ox + kw - gap),
                 bottom: toggle.rect.bottom,
             },
             color: COLOR_BG,
@@ -587,6 +770,16 @@ impl Keyboard {
             Some(g) if g.active => g.points.iter().map(|p| (p.x, p.y)).collect(),
             _ => Vec::new(),
         };
+        let handle = self.handle_rect().map(|h| {
+            // «Таблетка» по центру ручки: 36 × 4 dp.
+            let (w, t) = (36.0 * self.density, 4.0 * self.density);
+            Rect {
+                left: h.center_x() - w / 2.0,
+                top: h.center_y() - t / 2.0,
+                right: h.center_x() + w / 2.0,
+                bottom: h.center_y() + t / 2.0,
+            }
+        });
         Frame {
             width: self.width,
             height: self.height,
@@ -601,6 +794,10 @@ impl Keyboard {
             trail,
             trail_color: COLOR_TRAIL,
             trail_width: TRAIL_WIDTH_DP * self.density,
+            panel: self.panel_rect(),
+            panel_corner: self.corner() * 2.0,
+            handle,
+            handle_color: COLOR_HANDLE,
         }
     }
 
@@ -621,6 +818,21 @@ impl Keyboard {
         let mut out = Outcome::default();
         match action {
             TouchAction::Down => {
+                // Ручка плавающей панели: палец тянет панель, клавиши не нажимаются.
+                if self.drag.is_none() {
+                    if let (Some(handle), Some(panel)) = (self.handle_rect(), self.panel_rect()) {
+                        if handle.contains(x, y) {
+                            self.drag = Some(Drag {
+                                id,
+                                dx: x - panel.left,
+                                dy: y - panel.top,
+                            });
+                            fx.push(Effect::Haptic);
+                            out.invalidate = true;
+                            return out;
+                        }
+                    }
+                }
                 if let Some(idx) = self.key_at(x, y) {
                     self.pressed.retain(|p| p.0 != id);
                     self.pressed.push((id, idx));
@@ -652,6 +864,14 @@ impl Keyboard {
                 }
             }
             TouchAction::Move => {
+                if let Some(d) = &self.drag {
+                    if d.id == id {
+                        let (left, top) = (x - d.dx, y - d.dy);
+                        self.drag_to(left, top);
+                        out.invalidate = true;
+                        return out;
+                    }
+                }
                 if let Some(g) = self.glide.as_mut() {
                     if g.id == id && g.points.len() < MAX_GLIDE_POINTS {
                         g.points.push(GlidePoint { x, y, t: now });
@@ -710,6 +930,14 @@ impl Keyboard {
                 }
             }
             TouchAction::Up => {
+                if matches!(&self.drag, Some(d) if d.id == id) {
+                    self.drag = None;
+                    let (px, py) = self.float_pos_permille();
+                    fx.push(Effect::FloatMoved(px, py));
+                    out.invalidate = true;
+                    out.relayout = true;
+                    return out;
+                }
                 let glide = if matches!(&self.glide, Some(g) if g.id == id) {
                     self.glide.take()
                 } else {
@@ -743,6 +971,11 @@ impl Keyboard {
                 out.invalidate = true;
             }
             TouchAction::Cancel => {
+                if self.drag.take().is_some() {
+                    let (px, py) = self.float_pos_permille();
+                    fx.push(Effect::FloatMoved(px, py));
+                    out.relayout = true;
+                }
                 self.stop_repeat();
                 self.long_press = None;
                 self.space_anchor = None;
@@ -975,6 +1208,8 @@ impl Keyboard {
             }
             KeyKind::FloatToggle => {
                 self.floating = !self.floating;
+                self.drag = None;
+                self.rebuild_rects();
                 fx.push(Effect::FloatingChanged(self.floating));
             }
             KeyKind::Backspace | KeyKind::Spacer => {}
@@ -1857,5 +2092,137 @@ mod tests {
         tap(&mut k, "?123");
         tap(&mut k, "⚙");
         assert!(k.glide_geometry().is_none());
+    }
+
+    // ------------------------------------------------------------ плавающая панель
+
+    /// Клавиатура в плавающем режиме на «экране» 1000 × 2000 px.
+    fn kb_floating() -> Keyboard {
+        let mut k = Keyboard::new(1.0, 1.0);
+        k.set_lang(Lang::En);
+        k.set_screen_height(2000);
+        k.set_floating(true);
+        k.reset(0);
+        let h = k.height_px() as f32;
+        k.resize(1000.0, h);
+        k
+    }
+
+    #[test]
+    fn floating_window_is_taller_than_panel_and_panel_sits_at_bottom() {
+        let k = kb_floating();
+        let panel = k.panel_rect().expect("панель есть");
+        assert!(k.height_px() as f32 >= 2000.0 * FLOAT_AREA_FRACTION - 1.0);
+        // Панель уже окна и стоит по центру внизу.
+        assert!((panel.right - panel.left - 480.0).abs() < 1e-3);
+        assert!((panel.center_x() - 500.0).abs() < 1.0);
+        assert!(panel.bottom <= k.height_px() as f32);
+        assert!(panel.bottom > k.height_px() as f32 - 20.0);
+    }
+
+    #[test]
+    fn floating_keys_are_inside_the_panel_and_type() {
+        let mut k = kb_floating();
+        let panel = k.panel_rect().unwrap();
+        for kr in &k.rects {
+            assert!(kr.hit.left >= panel.left - 0.01 && kr.hit.right <= panel.right + 0.01);
+            assert!(kr.hit.top >= panel.top + k.float_handle_h() - 0.01);
+            assert!(kr.hit.bottom <= panel.bottom + 0.01);
+        }
+        let fx = tap(&mut k, "q");
+        assert!(fx.contains(&Effect::Commit("q".to_string())));
+    }
+
+    #[test]
+    fn dragging_the_handle_moves_the_panel_and_reports_position() {
+        let mut k = kb_floating();
+        let before = k.panel_rect().unwrap();
+        let q_before = center(&k, "q");
+        let (hx, hy) = (before.center_x(), before.top + 5.0);
+
+        let mut fx = Vec::new();
+        let o = k.touch(TouchAction::Down, 1, hx, hy, 0, &mut fx);
+        assert!(o.invalidate);
+        // Ручка ничего не вводит.
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_))));
+        k.touch(TouchAction::Move, 1, hx - 100.0, hy - 300.0, 5, &mut fx);
+        let o = k.touch(TouchAction::Up, 1, hx - 100.0, hy - 300.0, 10, &mut fx);
+        assert!(o.relayout);
+
+        let after = k.panel_rect().unwrap();
+        assert!((after.left - (before.left - 100.0)).abs() < 1.0);
+        assert!((after.top - (before.top - 300.0)).abs() < 1.0);
+        // Клавиши поехали вместе с панелью.
+        let q_after = center(&k, "q");
+        assert!((q_after.0 - (q_before.0 - 100.0)).abs() < 1.0);
+        assert!((q_after.1 - (q_before.1 - 300.0)).abs() < 1.0);
+        assert!(fx.iter().any(|e| matches!(e, Effect::FloatMoved(_, _))));
+    }
+
+    #[test]
+    fn dragging_is_clamped_to_the_window() {
+        let mut k = kb_floating();
+        let p = k.panel_rect().unwrap();
+        let (hx, hy) = (p.center_x(), p.top + 5.0);
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, hx, hy, 0, &mut fx);
+        k.touch(TouchAction::Move, 1, -5000.0, -5000.0, 5, &mut fx);
+        k.touch(TouchAction::Up, 1, -5000.0, -5000.0, 10, &mut fx);
+        let q = k.panel_rect().unwrap();
+        assert!(q.left.abs() < 1e-3 && q.top.abs() < 1e-3);
+        assert!(k.float_pos_permille() == (0, 0));
+    }
+
+    #[test]
+    fn panel_position_is_restored_from_settings() {
+        let mut k = kb_floating();
+        assert!(k.set_float_pos(0, 0));
+        let p = k.panel_rect().unwrap();
+        assert!(p.left.abs() < 1e-3 && p.top.abs() < 1e-3);
+        assert!(!k.set_float_pos(0, 0));
+        assert!(k.set_float_pos(1000, 1000));
+        let p = k.panel_rect().unwrap();
+        assert!((p.right - 1000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn toggle_in_menu_leaves_floating_and_restores_full_width() {
+        let mut k = kb_floating();
+        tap(&mut k, "?123");
+        tap(&mut k, "⚙");
+        assert!(k.menu_open());
+        // Меню тоже внутри панели.
+        let panel = k.panel_rect().unwrap();
+        for kr in &k.rects {
+            assert!(kr.hit.left >= panel.left - 0.01 && kr.hit.right <= panel.right + 0.01);
+        }
+        let fx = tap_toggle(&mut k);
+        assert!(fx.contains(&Effect::FloatingChanged(false)));
+        assert!(k.panel_rect().is_none());
+        assert_eq!(k.panel_bound(0), -1);
+        // Высота окна вернулась к обычной.
+        assert_eq!(k.height_px(), (4.0 * 52.0 + 8.0) as i32);
+        let back = k.rects.iter().find(|r| r.key.kind == KeyKind::MenuBack).unwrap();
+        assert!(back.hit.left.abs() < 1e-3);
+    }
+
+    #[test]
+    fn frame_has_panel_and_handle_only_when_floating() {
+        let k = kb_floating();
+        let f = k.frame();
+        assert!(f.panel.is_some() && f.handle.is_some());
+        let plain = kb();
+        let f = plain.frame();
+        assert!(f.panel.is_none() && f.handle.is_none());
+    }
+
+    #[test]
+    fn panel_bounds_match_panel_rect() {
+        let k = kb_floating();
+        let p = k.panel_rect().unwrap();
+        assert_eq!(k.panel_bound(0), p.left.floor() as i32);
+        assert_eq!(k.panel_bound(1), p.top.floor() as i32);
+        assert_eq!(k.panel_bound(2), p.right.ceil() as i32);
+        assert_eq!(k.panel_bound(3), p.bottom.ceil() as i32);
     }
 }
