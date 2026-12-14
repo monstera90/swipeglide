@@ -1,4 +1,4 @@
-// Версия: 1.3 (14.12)
+// Версия: 1.4 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -11,7 +11,9 @@
 //! Glide-ввод (свайп): палец, начавший на букве и вышедший за её клавишу, больше не
 //! вводит эту букву. Пока он движется, копится траектория (`GlidePoint`: x, y, время),
 //! а при отпускании её разбирает `decoder` по словарю текущего языка, и в поле уходит
-//! лучшее слово и пробел (пробел можно отключить настройкой). Нет словаря или подходящего слова — не вводится ничего.
+//! лучшее слово. Пробел после него не ставится сразу: он появляется перед следующим словом
+//! (свайпом или по буквам), а знак препинания встаёт вплотную к слову (пробел можно отключить
+//! настройкой). Нет словаря или подходящего слова — не вводится ничего.
 //! Свайп по пробелу (смена языка) и долгое нажатие («ё», «ъ») работают как раньше.
 
 use crate::decoder;
@@ -115,6 +117,9 @@ pub enum TouchAction {
 pub enum Effect {
     /// Вставить текст в поле ввода.
     Commit(String),
+    /// Вставить `text`, поставив перед ним пробел, если прямо перед курсором всё ещё стоит
+    /// `after` (свайп-слово и знаки за ним). Иначе (поле очищено, курсор переставлен) — без пробела.
+    CommitSpaced { after: String, text: String },
     /// Отправить нажатие системной клавиши (KeyEvent.KEYCODE_*).
     SendKey(i32),
     /// Выполнить действие редактора (Go / Search / Send / Next / Done).
@@ -191,6 +196,9 @@ pub struct Keyboard {
     glide: Option<Glide>,
     /// Ставить пробел после слова, введённого свайпом (настройка «Ставить пробел автоматически»).
     auto_space: bool,
+    /// Отложенный пробел: свайп-слово (и знаки препинания после него), за которым пробел
+    /// ещё не поставлен. `None` — пробел перед следующим вводом не нужен.
+    space_after: Option<String>,
     /// Слово, которое сейчас набирают по буквам (нижний регистр): после пробела,
     /// Enter или знака препинания оно уходит в личный словарь.
     typed: String,
@@ -227,6 +235,7 @@ impl Keyboard {
             space_anchor: None,
             glide: None,
             auto_space: true,
+            space_after: None,
             typed: String::new(),
             learning: true,
             #[cfg(test)]
@@ -239,6 +248,9 @@ impl Keyboard {
     /// Включить или выключить автоматический пробел после слова, введённого свайпом.
     pub fn set_auto_space(&mut self, on: bool) {
         self.auto_space = on;
+        if !on {
+            self.space_after = None;
+        }
     }
 
     /// Включить или выключить запоминание набранных слов в личный словарь.
@@ -496,6 +508,7 @@ impl Keyboard {
                     if kind == KeyKind::Backspace {
                         fx.push(Effect::SendKey(KEYCODE_DEL));
                         self.typed.pop();
+                        self.space_after = None;
                         self.repeat_pointer = Some(id);
                         self.repeat_due = now + REPEAT_DELAY_MS;
                         out.start_tick = true;
@@ -631,6 +644,7 @@ impl Keyboard {
         if self.repeat_pointer.is_some() && now >= self.repeat_due {
             fx.push(Effect::SendKey(KEYCODE_DEL));
             self.typed.pop();
+            self.space_after = None;
             self.repeat_due = now + REPEAT_INTERVAL_MS;
         }
         self.repeat_pointer.is_some() || self.long_press.is_some()
@@ -658,7 +672,7 @@ impl Keyboard {
         };
         fx.push(Effect::Haptic);
         self.track_typed(&text, fx);
-        fx.push(Effect::Commit(text));
+        self.commit_typed(text, fx);
         if self.shift == Shift::Once {
             self.shift = Shift::Off;
         }
@@ -743,7 +757,8 @@ impl Keyboard {
         None
     }
 
-    /// Свайп закончен: ввести лучшее слово (с учётом Shift) и, если включено, пробел.
+    /// Свайп закончен: ввести лучшее слово (с учётом Shift). Пробел после него откладывается
+    /// до следующего ввода; перед ним самим ставится отложенный пробел предыдущего слова.
     fn finish_glide(&mut self, points: &[GlidePoint], fx: &mut Vec<Effect>) {
         // Слово введено свайпом целиком: набранное по буквам до него не запоминаем.
         self.typed.clear();
@@ -768,12 +783,28 @@ impl Keyboard {
         if self.shift == Shift::Once {
             self.shift = Shift::Off;
         }
-        let out = if self.auto_space {
-            format!("{} ", text)
-        } else {
-            text
-        };
-        fx.push(Effect::Commit(out));
+        let next = self.auto_space.then(|| text.clone());
+        match std::mem::replace(&mut self.space_after, next) {
+            Some(after) => fx.push(Effect::CommitSpaced { after, text }),
+            None => fx.push(Effect::Commit(text)),
+        }
+    }
+
+    /// Ввести символ, набранный нажатием, с учётом отложенного пробела: знак препинания
+    /// встаёт вплотную (пробел ждёт дальше), перед буквой, цифрой или «(» пробел ставится,
+    /// перед прочими символами («-», «@», кавычки) — нет.
+    fn commit_typed(&mut self, text: String, fx: &mut Vec<Effect>) {
+        match self.space_after.take() {
+            Some(mut after) if text.chars().all(|c| ".,!?;:…)".contains(c)) => {
+                after.push_str(&text);
+                self.space_after = Some(after);
+                fx.push(Effect::Commit(text));
+            }
+            Some(after) if text.starts_with(|c: char| c.is_alphanumeric() || c == '(') => {
+                fx.push(Effect::CommitSpaced { after, text });
+            }
+            _ => fx.push(Effect::Commit(text)),
+        }
     }
 
     fn key_up(&mut self, idx: usize, fx: &mut Vec<Effect>) {
@@ -782,17 +813,19 @@ impl Keyboard {
             KeyKind::Char => {
                 let text = self.label_for(&self.rects[idx].key);
                 self.track_typed(&text, fx);
-                fx.push(Effect::Commit(text));
+                self.commit_typed(text, fx);
                 if self.shift == Shift::Once {
                     self.shift = Shift::Off;
                 }
             }
             KeyKind::Space => {
                 self.end_word(fx);
+                self.space_after = None;
                 fx.push(Effect::Commit(" ".to_string()));
             }
             KeyKind::Enter => {
                 self.end_word(fx);
+                self.space_after = None;
                 fx.push(self.enter_effect());
             }
             KeyKind::Shift => {
@@ -1190,9 +1223,64 @@ mod tests {
 
     fn only_commits(fx: &[Effect]) -> Vec<Effect> {
         fx.iter()
-            .filter(|e| matches!(e, Effect::Commit(_)))
+            .filter(|e| matches!(e, Effect::Commit(_) | Effect::CommitSpaced { .. }))
             .cloned()
             .collect()
+    }
+
+    fn spaced(after: &str, text: &str) -> Effect {
+        Effect::CommitSpaced {
+            after: after.to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    const HELLO: [&str; 5] = ["h", "e", "l", "l", "o"];
+
+    #[test]
+    fn space_appears_before_the_next_glide() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        glide(&mut k, &HELLO);
+        let fx = glide(&mut k, &HELLO);
+        assert_eq!(only_commits(&fx), vec![spaced("hello", "hello")]);
+    }
+
+    #[test]
+    fn space_appears_before_the_next_typed_letter_only_once() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        glide(&mut k, &HELLO);
+        assert!(tap(&mut k, "q").contains(&spaced("hello", "q")));
+        assert!(tap(&mut k, "w").contains(&commit("w")));
+    }
+
+    #[test]
+    fn punctuation_sticks_to_the_glided_word() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        glide(&mut k, &HELLO);
+        assert!(tap(&mut k, ",").contains(&commit(",")));
+        let fx = glide(&mut k, &HELLO);
+        assert_eq!(only_commits(&fx), vec![spaced("hello,", "hello")]);
+    }
+
+    #[test]
+    fn punctuation_from_symbols_layout_sticks_too() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        glide(&mut k, &HELLO);
+        tap(&mut k, "?123");
+        assert!(tap(&mut k, "?").contains(&commit("?")));
+        tap(&mut k, "ABC");
+        let fx = glide(&mut k, &HELLO);
+        assert_eq!(only_commits(&fx), vec![spaced("hello?", "hello")]);
+    }
+
+    #[test]
+    fn space_key_and_backspace_drop_the_pending_space() {
+        for key in [" ", "⌫", "⏎"] {
+            let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+            glide(&mut k, &HELLO);
+            tap(&mut k, key);
+            assert!(tap(&mut k, "q").contains(&commit("q")), "клавиша {:?}", key);
+        }
     }
 
     /// Палец идёт по центрам клавиш `labels`, события через каждые ~8 px.
@@ -1239,10 +1327,10 @@ mod tests {
     ];
 
     #[test]
-    fn glide_types_best_word_and_space() {
+    fn glide_types_best_word_without_trailing_space() {
         let mut k = kb_with_dict(Lang::En, &EN_WORDS);
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
-        assert_eq!(only_commits(&fx), vec![commit("hello ")], "ни одной отдельной буквы");
+        assert_eq!(only_commits(&fx), vec![commit("hello")], "ни одной отдельной буквы");
     }
 
     #[test]
@@ -1382,10 +1470,10 @@ mod tests {
     fn glide_prefers_user_word_between_identical_paths() {
         let mut k = kb_with_dict(Lang::En, &[("hell", 1000), ("hel", 900)]);
         let fx = glide(&mut k, &["h", "e", "l"]);
-        assert_eq!(only_commits(&fx), vec![commit("hell ")]);
+        assert_eq!(only_commits(&fx), vec![commit("hell")]);
         k.test_user = Some(dict_of(&[("hel", 5)]));
         let fx = glide(&mut k, &["h", "e", "l"]);
-        assert_eq!(only_commits(&fx), vec![commit("hel ")]);
+        assert_eq!(only_commits(&fx), vec![spaced("hell", "hel")]);
     }
 
     #[test]
@@ -1393,7 +1481,7 @@ mod tests {
         let mut k = kb_with_dict(Lang::En, &[]);
         k.test_user = Some(dict_of(&[("hello", 1)]));
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
-        assert_eq!(only_commits(&fx), vec![commit("hello ")]);
+        assert_eq!(only_commits(&fx), vec![commit("hello")]);
     }
 
     #[test]
@@ -1403,7 +1491,7 @@ mod tests {
             &[("привет", 1000), ("приказ", 500), ("пока", 2000), ("прогон", 100)],
         );
         let fx = glide(&mut k, &["п", "р", "и", "в", "е", "т"]);
-        assert_eq!(only_commits(&fx), vec![commit("привет ")]);
+        assert_eq!(only_commits(&fx), vec![commit("привет")]);
     }
 
     #[test]
@@ -1411,7 +1499,7 @@ mod tests {
         let mut k = kb_with_dict(Lang::En, &EN_WORDS);
         tap(&mut k, "⇧");
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
-        assert_eq!(only_commits(&fx), vec![commit("Hello ")]);
+        assert_eq!(only_commits(&fx), vec![commit("Hello")]);
         assert!(tap(&mut k, "q").contains(&commit("q")), "Shift сброшен");
     }
 
@@ -1421,7 +1509,7 @@ mod tests {
         tap(&mut k, "⇧");
         tap(&mut k, "⇧");
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
-        assert_eq!(only_commits(&fx), vec![commit("HELLO ")]);
+        assert_eq!(only_commits(&fx), vec![commit("HELLO")]);
         assert!(tap(&mut k, "q").contains(&commit("Q")), "Caps остался");
     }
 
@@ -1455,7 +1543,7 @@ mod tests {
     fn glide_is_not_a_tap_on_the_first_letter() {
         let mut k = kb_with_dict(Lang::En, &[("it", 1000)]);
         let fx = glide(&mut k, &["i", "t"]);
-        assert_eq!(only_commits(&fx), vec![commit("it ")], "ни «i», ни «t» отдельно");
+        assert_eq!(only_commits(&fx), vec![commit("it")], "ни «i», ни «t» отдельно");
     }
 
     #[test]
@@ -1500,7 +1588,7 @@ mod tests {
         k.touch(TouchAction::Up, 2, ax, ay, t + 5, &mut fx);
         let t = glide_moves(&mut k, 1, &["e", "l", "l", "o"], t + 10, &mut fx);
         k.touch(TouchAction::Up, 1, ox, oy, t, &mut fx);
-        assert_eq!(only_commits(&fx), vec![commit("a"), commit("hello ")]);
+        assert_eq!(only_commits(&fx), vec![commit("a"), commit("hello")]);
     }
 
     #[test]
