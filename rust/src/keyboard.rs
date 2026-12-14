@@ -1,4 +1,4 @@
-// Версия: 1.6 (14.12)
+// Версия: 1.7 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -15,6 +15,8 @@
 //! (свайпом или по буквам), а знак препинания встаёт вплотную к слову (пробел можно отключить
 //! настройкой). Нет словаря или подходящего слова — не вводится ничего.
 //! Свайп по пробелу (смена языка) и долгое нажатие («ё», «ъ») работают как раньше.
+//! Backspace сразу после свайпа удаляет всё введённое слово (`Effect::DeleteWord`);
+//! следующие нажатия и удержание удаляют по одному символу.
 //!
 //! Меню настроек: на раскладке знаков слева в третьем ряду стоит кнопка «⚙». Она открывает
 //! дополнительное меню (`menu`) с квадратной кнопкой, которая включает и выключает плавающий
@@ -113,6 +115,13 @@ pub struct GlidePoint {
     pub t: i64,
 }
 
+/// Только что введённое свайпом слово: его целиком убирает следующий Backspace.
+struct SwipedWord {
+    word: String,
+    /// Отложенный пробел, стоявший перед этим словом (`space_after` до свайпа).
+    after: Option<String>,
+}
+
 /// Свайп в процессе: палец `id` начал на букве; `active` — он уже вышел за её клавишу.
 struct Glide {
     id: i32,
@@ -143,6 +152,10 @@ pub enum Effect {
     /// Вставить `text`, поставив перед ним пробел, если прямо перед курсором всё ещё стоит
     /// `after` (свайп-слово и знаки за ним). Иначе (поле очищено, курсор переставлен) — без пробела.
     CommitSpaced { after: String, text: String },
+    /// Backspace сразу после свайпа: удалить слово `word` целиком, а с ним и пробел, поставленный
+    /// перед ним после `after` (пусто — пробел не ставился). Если слова перед курсором уже нет,
+    /// удаляется один символ.
+    DeleteWord { word: String, after: String },
     /// Отправить нажатие системной клавиши (KeyEvent.KEYCODE_*).
     SendKey(i32),
     /// Выполнить действие редактора (Go / Search / Send / Next / Done).
@@ -252,6 +265,8 @@ pub struct Keyboard {
     /// Отложенный пробел: свайп-слово (и знаки препинания после него), за которым пробел
     /// ещё не поставлен. `None` — пробел перед следующим вводом не нужен.
     space_after: Option<String>,
+    /// Последнее свайп-слово, пока после него ничего не вводили и не стирали.
+    swiped: Option<SwipedWord>,
     /// Слово, которое сейчас набирают по буквам (нижний регистр): после пробела,
     /// Enter или знака препинания оно уходит в личный словарь.
     typed: String,
@@ -295,6 +310,7 @@ impl Keyboard {
             glide: None,
             auto_space: true,
             space_after: None,
+            swiped: None,
             typed: String::new(),
             learning: true,
             #[cfg(test)]
@@ -527,6 +543,7 @@ impl Keyboard {
         self.space_anchor = None;
         self.glide = None;
         self.typed.clear();
+        self.swiped = None;
         self.drag = None;
         self.symbols = false;
         self.menu = false;
@@ -839,9 +856,7 @@ impl Keyboard {
                     fx.push(Effect::Haptic);
                     let kind = self.rects[idx].key.kind;
                     if kind == KeyKind::Backspace {
-                        fx.push(Effect::SendKey(KEYCODE_DEL));
-                        self.typed.pop();
-                        self.space_after = None;
+                        self.backspace(fx);
                         self.repeat_pointer = Some(id);
                         self.repeat_due = now + REPEAT_DELAY_MS;
                         out.start_tick = true;
@@ -996,9 +1011,7 @@ impl Keyboard {
             }
         }
         if self.repeat_pointer.is_some() && now >= self.repeat_due {
-            fx.push(Effect::SendKey(KEYCODE_DEL));
-            self.typed.pop();
-            self.space_after = None;
+            self.backspace(fx);
             self.repeat_due = now + REPEAT_INTERVAL_MS;
         }
         self.repeat_pointer.is_some() || self.long_press.is_some()
@@ -1138,7 +1151,12 @@ impl Keyboard {
             self.shift = Shift::Off;
         }
         let next = self.auto_space.then(|| text.clone());
-        match std::mem::replace(&mut self.space_after, next) {
+        let previous = std::mem::replace(&mut self.space_after, next);
+        self.swiped = Some(SwipedWord {
+            word: text.clone(),
+            after: previous.clone(),
+        });
+        match previous {
             Some(after) => fx.push(Effect::CommitSpaced { after, text }),
             None => fx.push(Effect::Commit(text)),
         }
@@ -1148,6 +1166,7 @@ impl Keyboard {
     /// встаёт вплотную (пробел ждёт дальше), перед буквой, цифрой или «(» пробел ставится,
     /// перед прочими символами («-», «@», кавычки) — нет.
     fn commit_typed(&mut self, text: String, fx: &mut Vec<Effect>) {
+        self.swiped = None;
         match self.space_after.take() {
             Some(mut after) if text.chars().all(|c| ".,!?;:…)".contains(c)) => {
                 after.push_str(&text);
@@ -1175,11 +1194,13 @@ impl Keyboard {
             KeyKind::Space => {
                 self.end_word(fx);
                 self.space_after = None;
+                self.swiped = None;
                 fx.push(Effect::Commit(" ".to_string()));
             }
             KeyKind::Enter => {
                 self.end_word(fx);
                 self.space_after = None;
+                self.swiped = None;
                 fx.push(self.enter_effect());
             }
             KeyKind::Shift => {
@@ -1213,6 +1234,26 @@ impl Keyboard {
                 fx.push(Effect::FloatingChanged(self.floating));
             }
             KeyKind::Backspace | KeyKind::Spacer => {}
+        }
+    }
+
+    /// Одно срабатывание Backspace (нажатие или повтор): сразу после свайпа убирает всё слово,
+    /// иначе — один символ.
+    fn backspace(&mut self, fx: &mut Vec<Effect>) {
+        self.typed.pop();
+        match self.swiped.take() {
+            Some(SwipedWord { word, after }) => {
+                // Пробел перед следующим вводом снова нужен, как до удалённого слова.
+                self.space_after = after.clone();
+                fx.push(Effect::DeleteWord {
+                    word,
+                    after: after.unwrap_or_default(),
+                });
+            }
+            None => {
+                self.space_after = None;
+                fx.push(Effect::SendKey(KEYCODE_DEL));
+            }
         }
     }
 
@@ -1699,6 +1740,47 @@ mod tests {
         let mut k = kb_with_dict(Lang::En, &EN_WORDS);
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
         assert_eq!(only_commits(&fx), vec![commit("hello")], "ни одной отдельной буквы");
+    }
+
+    #[test]
+    fn backspace_after_glide_deletes_word_once() {
+        let mut k = kb();
+        k.test_dict = Some(dict_of(&[("hello", 100)]));
+        glide(&mut k, &["h", "e", "l", "o"]);
+        let fx = tap(&mut k, "⌫");
+        assert!(fx.contains(&Effect::DeleteWord {
+            word: "hello".to_string(),
+            after: String::new(),
+        }));
+        assert!(!fx.contains(&Effect::SendKey(KEYCODE_DEL)));
+        assert!(tap(&mut k, "⌫").contains(&Effect::SendKey(KEYCODE_DEL)));
+    }
+
+    #[test]
+    fn backspace_after_second_glide_restores_pending_space() {
+        let mut k = kb();
+        k.test_dict = Some(dict_of(&[("hello", 100)]));
+        glide(&mut k, &["h", "e", "l", "o"]);
+        glide(&mut k, &["h", "e", "l", "o"]);
+        assert!(tap(&mut k, "⌫").contains(&Effect::DeleteWord {
+            word: "hello".to_string(),
+            after: "hello".to_string(),
+        }));
+        assert!(glide(&mut k, &["h", "e", "l", "o"]).contains(&Effect::CommitSpaced {
+            after: "hello".to_string(),
+            text: "hello".to_string(),
+        }));
+    }
+
+    #[test]
+    fn backspace_after_typing_deletes_one_char() {
+        let mut k = kb();
+        k.test_dict = Some(dict_of(&[("hello", 100)]));
+        glide(&mut k, &["h", "e", "l", "o"]);
+        tap(&mut k, ".");
+        let fx = tap(&mut k, "⌫");
+        assert!(fx.contains(&Effect::SendKey(KEYCODE_DEL)));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::DeleteWord { .. })));
     }
 
     #[test]

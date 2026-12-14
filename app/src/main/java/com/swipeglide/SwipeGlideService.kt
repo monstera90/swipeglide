@@ -1,18 +1,19 @@
 package com.swipeglide
-// Версия: 2.5 (14.12)
+// Версия: 2.6 (14.12)
 
 import android.inputmethodservice.InputMethodService
 import android.inputmethodservice.InputMethodService.Insets
 import android.graphics.Color
 import android.os.Build
 import android.text.InputType
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
- * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [sendKey], [editorAction], [onLangChanged],
+ * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [deleteWord], [sendKey], [editorAction], [onLangChanged],
  * [onFloatingChanged] и [onFloatMoved].
  */
 class SwipeGlideService : InputMethodService() {
@@ -137,6 +138,20 @@ class SwipeGlideService : InputMethodService() {
         val before = connection.getTextBeforeCursor(after.length, 0)
         val needSpace = before == null || before.toString() == after
         connection.commitText(if (needSpace) " $text" else text, 1)
+    }
+
+    // Вызывается из Rust: Backspace сразу после свайпа. Слово убирается целиком вместе с пробелом,
+    // который поставил commitSpaced. Если перед курсором уже не это слово или есть выделение —
+    // обычный Backspace.
+    fun deleteWord(word: String, after: String) {
+        val connection = currentInputConnection ?: return
+        val before = connection.getTextBeforeCursor(after.length + 1 + word.length, 0)?.toString()
+        if (before == null || !before.endsWith(word) || !connection.getSelectedText(0).isNullOrEmpty()) {
+            sendKey(KeyEvent.KEYCODE_DEL)
+            return
+        }
+        val spaced = after.isNotEmpty() && before == "$after $word"
+        connection.deleteSurroundingText(word.length + if (spaced) 1 else 0, 0)
     }
 
     fun sendKey(keyCode: Int) {

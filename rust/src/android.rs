@@ -1,4 +1,4 @@
-// Версия: 1.5 (14.12)
+// Версия: 1.6 (14.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -74,6 +74,20 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                     .map(|_| ());
                 let _ = env.delete_local_ref(s);
                 let _ = env.delete_local_ref(a);
+                r
+            }),
+            Effect::DeleteWord { word, after } => env.new_string(word.as_str()).and_then(|w| {
+                let a = env.new_string(after.as_str())?;
+                let r = env
+                    .call_method(
+                        service,
+                        "deleteWord",
+                        "(Ljava/lang/String;Ljava/lang/String;)V",
+                        &[JValue::Object(&w), JValue::Object(&a)],
+                    )
+                    .map(|_| ());
+                let _ = env.delete_local_ref(a);
+                let _ = env.delete_local_ref(w);
                 r
             }),
             Effect::SendKey(code) => env
