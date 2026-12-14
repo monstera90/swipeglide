@@ -1,0 +1,22 @@
+# Версия: 1.0 (14.12)
+# Чёрный список для английского словаря (формат — как в blocklist_ru.txt, слова в нижнем регистре).
+# Список «лучшее усилие»: дополняйте по мере необходимости.
+fuck
+shit
+^cunt
+bitch
+asshole
+^dickheads?$
+^dicks?$
+whore
+^slut
+nigg
+^fag(?:s|got|gots)?$
+bastard
+pussy
+^wank
+^twats?$
+bollocks
+^pricks?$
+^ass(?:es|hole|holes|wipe)?$
+^piss(?:ed|es|ing|y)?$

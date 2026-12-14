@@ -1,4 +1,5 @@
 package com.swipeglide
+// Версия: 1.0 (14.12)
 
 import android.graphics.Canvas
 
@@ -17,6 +18,12 @@ object Native {
     @JvmStatic external fun setInset(inset: Int): Boolean
     @JvmStatic external fun resize(width: Int, height: Int)
     @JvmStatic external fun reset(imeOptions: Int)
+
+    /** Язык раскладки: код как в Rust (0 — русский, 1 — English). true — раскладка изменилась. */
+    @JvmStatic external fun setLang(code: Int): Boolean
+
+    /** Словарь языка из текста файла dict/<язык>.txt. Возвращает число слов (0 — ошибка). */
+    @JvmStatic external fun dictLoad(lang: Int, text: String): Int
     @JvmStatic external fun draw(canvas: Canvas)
 
     /** action: 0 down, 1 up, 2 move, 3 cancel. Результат: бит 0 — перерисовать, бит 1 — запустить таймер. */

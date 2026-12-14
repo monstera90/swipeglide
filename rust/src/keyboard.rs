@@ -1,6 +1,8 @@
+// Версия: 1.0 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
-//! буквы/символы, повтор Backspace, действие клавиши Enter.
+//! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
+//! повтор Backspace, действие клавиши Enter.
 //!
 //! Ввод — это вызовы `touch` / `tick`, вывод — список [`Effect`] (что отправить
 //! в поле ввода) и [`Frame`] (что нарисовать). Android-слой в `android.rs`
@@ -9,7 +11,7 @@
 //! Задел под glide-ввод: в `TouchAction::Move` палец, ушедший с клавиши,
 //! сейчас просто отменяет нажатие. Именно здесь позже собирается траектория жеста.
 
-use crate::layout::{self, Key, KeyKind};
+use crate::layout::{self, Key, KeyKind, Lang};
 
 pub const KEYCODE_ENTER: i32 = 66;
 pub const KEYCODE_DEL: i32 = 67;
@@ -26,6 +28,10 @@ const IME_ACTION_DONE: i32 = 6;
 
 pub const REPEAT_DELAY_MS: i64 = 400;
 pub const REPEAT_INTERVAL_MS: i64 = 50;
+/// Через сколько мс удержания клавиша с `alt` вводит дополнительный символ.
+pub const LONG_PRESS_MS: i64 = 350;
+/// Горизонтальный свайп по пробелу (dp), после которого меняется язык.
+pub const LANG_SWIPE_DP: f32 = 40.0;
 
 pub const COLOR_BG: u32 = 0xFF20_2124;
 pub const COLOR_KEY: u32 = 0xFF3C_4043;
@@ -33,6 +39,8 @@ pub const COLOR_KEY_SPECIAL: u32 = 0xFF2D_2F31;
 pub const COLOR_KEY_PRESSED: u32 = 0xFF5F_6368;
 pub const COLOR_KEY_ACCENT: u32 = 0xFF1E_88E5;
 pub const COLOR_TEXT: u32 = 0xFFFF_FFFF;
+/// Приглушённый цвет подсказки долгого нажатия в углу клавиши.
+pub const COLOR_HINT: u32 = 0x99FF_FFFF;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -80,6 +88,8 @@ pub enum Effect {
     EditorAction(i32),
     /// Тактильный отклик.
     Haptic,
+    /// Язык переключён (код — `Lang::code`): Android сохраняет выбор.
+    LangChanged(i32),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,6 +104,8 @@ pub struct DrawKey {
     pub label: String,
     /// Мелкий шрифт (подписи длиннее одного символа).
     pub small: bool,
+    /// Подсказка долгого нажатия в углу клавиши (пусто — нет).
+    pub hint: String,
 }
 
 pub struct Frame {
@@ -104,6 +116,8 @@ pub struct Frame {
     pub corner: f32,
     pub big_text: f32,
     pub small_text: f32,
+    pub hint_text: f32,
+    pub hint_color: u32,
     pub keys: Vec<DrawKey>,
 }
 
@@ -120,6 +134,7 @@ pub struct Keyboard {
     height: f32,
     bottom_inset: f32,
     symbols: bool,
+    lang: Lang,
     shift: Shift,
     ime_options: i32,
     letters: Vec<Vec<Key>>,
@@ -129,6 +144,10 @@ pub struct Keyboard {
     pressed: Vec<(i32, usize)>,
     repeat_pointer: Option<i32>,
     repeat_due: i64,
+    /// (id пальца, индекс клавиши, время срабатывания): долгое нажатие ждёт своего часа.
+    long_press: Option<(i32, usize, i64)>,
+    /// (id пальца, x в момент касания): палец лежит на пробеле, возможен свайп языка.
+    space_anchor: Option<(i32, f32)>,
 }
 
 impl Keyboard {
@@ -141,15 +160,35 @@ impl Keyboard {
             height: 0.0,
             bottom_inset: 0.0,
             symbols: false,
+            lang: Lang::Ru,
             shift: Shift::Off,
             ime_options: IME_FLAG_NO_ENTER_ACTION,
-            letters: layout::letters(),
+            letters: layout::letters(Lang::Ru),
             symbol_rows: layout::symbols(),
             rects: Vec::new(),
             pressed: Vec::new(),
             repeat_pointer: None,
             repeat_due: 0,
+            long_press: None,
+            space_anchor: None,
         }
+    }
+
+    /// Текущий язык раскладки.
+    pub fn lang(&self) -> Lang {
+        self.lang
+    }
+
+    /// Сменить язык (при старте — из сохранённых настроек, по свайпу — из `touch`).
+    /// `true`, если язык изменился и раскладка перестроена.
+    pub fn set_lang(&mut self, lang: Lang) -> bool {
+        if lang == self.lang {
+            return false;
+        }
+        self.lang = lang;
+        self.letters = layout::letters(lang);
+        self.rebuild_rects();
+        true
     }
 
     fn row_height(&self) -> f32 {
@@ -190,6 +229,8 @@ impl Keyboard {
     /// Сброс при начале ввода в новом поле.
     pub fn reset(&mut self, ime_options: i32) {
         self.stop_repeat();
+        self.long_press = None;
+        self.space_anchor = None;
         self.symbols = false;
         self.shift = Shift::Off;
         self.ime_options = ime_options;
@@ -198,6 +239,8 @@ impl Keyboard {
 
     fn rebuild_rects(&mut self) {
         self.pressed.clear();
+        self.long_press = None;
+        self.space_anchor = None;
         let mut out: Vec<KeyRect> = Vec::new();
         if self.width > 0.0 {
             let rh = self.row_height();
@@ -248,7 +291,7 @@ impl Keyboard {
                 }
             }
             KeyKind::Enter => self.enter_label().to_string(),
-            KeyKind::Space => "SwipeGlide".to_string(),
+            KeyKind::Space => format!("‹ {} ›", self.lang.name()),
             KeyKind::Shift => {
                 if self.shift == Shift::Caps {
                     "⇪".to_string()
@@ -257,6 +300,20 @@ impl Keyboard {
                 }
             }
             _ => key.label.clone(),
+        }
+    }
+
+    /// Подсказка долгого нажатия («ё» над «е»), с учётом Shift.
+    fn hint_for(&self, key: &Key) -> String {
+        match key.alt {
+            Some(alt) if key.kind == KeyKind::Char => {
+                if self.shift != Shift::Off {
+                    alt.to_uppercase().collect::<String>()
+                } else {
+                    alt.to_string()
+                }
+            }
+            _ => String::new(),
         }
     }
 
@@ -303,11 +360,13 @@ impl Keyboard {
                 };
                 let label = self.label_for(&kr.key);
                 let small = label.chars().count() > 1;
+                let hint = self.hint_for(&kr.key);
                 DrawKey {
                     rect: kr.rect,
                     color,
                     label,
                     small,
+                    hint,
                 }
             })
             .collect();
@@ -319,6 +378,8 @@ impl Keyboard {
             corner: self.corner(),
             big_text: 20.0 * self.sp,
             small_text: 14.0 * self.sp,
+            hint_text: 11.0 * self.sp,
+            hint_color: COLOR_HINT,
             keys,
         }
     }
@@ -344,10 +405,18 @@ impl Keyboard {
                     self.pressed.retain(|p| p.0 != id);
                     self.pressed.push((id, idx));
                     fx.push(Effect::Haptic);
-                    if self.rects[idx].key.kind == KeyKind::Backspace {
+                    let kind = self.rects[idx].key.kind;
+                    if kind == KeyKind::Backspace {
                         fx.push(Effect::SendKey(KEYCODE_DEL));
                         self.repeat_pointer = Some(id);
                         self.repeat_due = now + REPEAT_DELAY_MS;
+                        out.start_tick = true;
+                    }
+                    if kind == KeyKind::Space {
+                        self.space_anchor = Some((id, x));
+                    }
+                    if self.rects[idx].key.alt.is_some() {
+                        self.long_press = Some((id, idx, now + LONG_PRESS_MS));
                         out.start_tick = true;
                     }
                     out.invalidate = true;
@@ -355,13 +424,44 @@ impl Keyboard {
             }
             TouchAction::Move => {
                 if let Some(pos) = self.pressed.iter().position(|p| p.0 == id) {
-                    let current = self.key_at(x, y);
-                    if current != Some(self.pressed[pos].1) {
-                        self.pressed.remove(pos);
-                        if self.repeat_pointer == Some(id) {
-                            self.stop_repeat();
+                    let idx = self.pressed[pos].1;
+                    let kind = self.rects[idx].key.kind;
+                    if kind == KeyKind::Space {
+                        // Палец на пробеле: горизонтальный свайп меняет язык, уход вверх/вниз отменяет нажатие.
+                        let hit = self.rects[idx].hit;
+                        let dx = match self.space_anchor {
+                            Some((aid, ax)) if aid == id => x - ax,
+                            _ => 0.0,
+                        };
+                        if dx.abs() >= LANG_SWIPE_DP * self.density {
+                            self.space_anchor = None;
+                            let target = if dx < 0.0 {
+                                self.lang.next()
+                            } else {
+                                self.lang.prev()
+                            };
+                            if self.set_lang(target) {
+                                fx.push(Effect::LangChanged(target.code()));
+                                fx.push(Effect::Haptic);
+                            }
+                            out.invalidate = true;
+                        } else if y < hit.top || y >= hit.bottom {
+                            self.pressed.remove(pos);
+                            self.space_anchor = None;
+                            out.invalidate = true;
                         }
-                        out.invalidate = true;
+                    } else {
+                        let current = self.key_at(x, y);
+                        if current != Some(idx) {
+                            self.pressed.remove(pos);
+                            if self.repeat_pointer == Some(id) {
+                                self.stop_repeat();
+                            }
+                            if matches!(self.long_press, Some((lid, _, _)) if lid == id) {
+                                self.long_press = None;
+                            }
+                            out.invalidate = true;
+                        }
                     }
                 }
             }
@@ -369,16 +469,25 @@ impl Keyboard {
                 if self.repeat_pointer == Some(id) {
                     self.stop_repeat();
                 }
+                if matches!(self.long_press, Some((lid, _, _)) if lid == id) {
+                    self.long_press = None;
+                }
+                if matches!(self.space_anchor, Some((aid, _)) if aid == id) {
+                    self.space_anchor = None;
+                }
                 if let Some(pos) = self.pressed.iter().position(|p| p.0 == id) {
                     let (_, idx) = self.pressed.remove(pos);
                     if self.rects[idx].key.kind != KeyKind::Backspace {
                         self.key_up(idx, fx);
                     }
-                    out.invalidate = true;
                 }
+                // Перерисовать всегда: после долгого нажатия или смены языка палец ещё держит «пустое» место.
+                out.invalidate = true;
             }
             TouchAction::Cancel => {
                 self.stop_repeat();
+                self.long_press = None;
+                self.space_anchor = None;
                 self.pressed.clear();
                 out.invalidate = true;
             }
@@ -386,16 +495,43 @@ impl Keyboard {
         out
     }
 
-    /// Вызывается по таймеру, пока есть повтор. `true` — таймер нужен и дальше.
+    /// Вызывается по таймеру, пока есть повтор или ждёт долгое нажатие. `true` — таймер нужен и дальше.
     pub fn tick(&mut self, now: i64, fx: &mut Vec<Effect>) -> bool {
-        if self.repeat_pointer.is_none() {
-            return false;
+        if let Some((id, idx, due)) = self.long_press {
+            if now >= due {
+                self.long_press = None;
+                self.fire_long_press(id, idx, fx);
+            }
         }
-        if now >= self.repeat_due {
+        if self.repeat_pointer.is_some() && now >= self.repeat_due {
             fx.push(Effect::SendKey(KEYCODE_DEL));
             self.repeat_due = now + REPEAT_INTERVAL_MS;
         }
-        true
+        self.repeat_pointer.is_some() || self.long_press.is_some()
+    }
+
+    /// Долгое нажатие сработало: вводим дополнительный символ клавиши («ё», «ъ»).
+    fn fire_long_press(&mut self, id: i32, idx: usize, fx: &mut Vec<Effect>) {
+        let alt = match self.rects.get(idx).and_then(|kr| kr.key.alt) {
+            Some(alt) => alt,
+            None => return,
+        };
+        // Палец должен всё ещё держать эту клавишу.
+        if !self.pressed.iter().any(|p| p.0 == id && p.1 == idx) {
+            return;
+        }
+        // Клавишу «отпускаем» без ввода основной буквы: при поднятии пальца ничего не добавится.
+        self.pressed.retain(|p| p.0 != id);
+        let text = if self.shift != Shift::Off {
+            alt.to_uppercase().collect::<String>()
+        } else {
+            alt.to_string()
+        };
+        fx.push(Effect::Haptic);
+        fx.push(Effect::Commit(text));
+        if self.shift == Shift::Once {
+            self.shift = Shift::Off;
+        }
     }
 
     fn key_up(&mut self, idx: usize, fx: &mut Vec<Effect>) {
@@ -438,8 +574,14 @@ impl Keyboard {
 mod tests {
     use super::*;
 
+    /// Английская раскладка (большинство тестов написаны на ней).
     fn kb() -> Keyboard {
+        kb_lang(Lang::En)
+    }
+
+    fn kb_lang(lang: Lang) -> Keyboard {
         let mut k = Keyboard::new(1.0, 1.0);
+        k.set_lang(lang);
         k.reset(0);
         let h = k.height_px() as f32;
         k.resize(1000.0, h);
@@ -581,5 +723,176 @@ mod tests {
         assert!(k.set_inset(100));
         assert_eq!(k.height_px(), base + 100);
         assert!(!k.set_inset(100));
+    }
+
+    // ---------------------------------------------------------------- русский язык
+
+    #[test]
+    fn russian_is_default_language() {
+        let k = Keyboard::new(1.0, 1.0);
+        assert_eq!(k.lang(), Lang::Ru);
+    }
+
+    #[test]
+    fn russian_letters_commit_cyrillic() {
+        let mut k = kb_lang(Lang::Ru);
+        assert!(tap(&mut k, "й").contains(&commit("й")));
+        tap(&mut k, "⇧");
+        assert!(tap(&mut k, "я").contains(&commit("Я")));
+    }
+
+    #[test]
+    fn space_label_shows_language() {
+        let mut k = kb_lang(Lang::Ru);
+        let label = |k: &Keyboard| {
+            k.frame()
+                .keys
+                .iter()
+                .find(|d| d.label.contains('‹'))
+                .map(|d| d.label.clone())
+        };
+        assert_eq!(label(&k), Some("‹ Русский ›".to_string()));
+        k.set_lang(Lang::En);
+        assert_eq!(label(&k), Some("‹ English ›".to_string()));
+    }
+
+    // ------------------------------------------------------ свайп по пробелу
+
+    fn space_swipe(k: &mut Keyboard, dx: f32) -> Vec<Effect> {
+        let (x, y) = center(k, " ");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.touch(TouchAction::Move, 1, x + dx / 2.0, y, 5, &mut fx);
+        k.touch(TouchAction::Move, 1, x + dx, y, 10, &mut fx);
+        k.touch(TouchAction::Up, 1, x + dx, y, 15, &mut fx);
+        fx
+    }
+
+    #[test]
+    fn swipe_left_on_space_switches_language() {
+        let mut k = kb_lang(Lang::Ru);
+        let fx = space_swipe(&mut k, -120.0);
+        assert_eq!(k.lang(), Lang::En);
+        assert!(fx.contains(&Effect::LangChanged(Lang::En.code())));
+        assert!(!fx.contains(&commit(" ")), "после свайпа пробел не вводится");
+        // Раскладка действительно английская.
+        assert!(tap(&mut k, "q").contains(&commit("q")));
+    }
+
+    #[test]
+    fn swipe_right_on_space_switches_back() {
+        let mut k = kb_lang(Lang::En);
+        let fx = space_swipe(&mut k, 120.0);
+        assert_eq!(k.lang(), Lang::Ru);
+        assert!(fx.contains(&Effect::LangChanged(Lang::Ru.code())));
+        assert!(tap(&mut k, "й").contains(&commit("й")));
+    }
+
+    #[test]
+    fn one_swipe_switches_only_once() {
+        let mut k = kb_lang(Lang::Ru);
+        let (x, y) = center(&k, " ");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        for i in 1..=10 {
+            k.touch(TouchAction::Move, 1, x - 30.0 * i as f32, y, i, &mut fx);
+        }
+        k.touch(TouchAction::Up, 1, x - 300.0, y, 20, &mut fx);
+        let switches = fx.iter().filter(|e| matches!(e, Effect::LangChanged(_))).count();
+        assert_eq!(switches, 1);
+        assert_eq!(k.lang(), Lang::En);
+    }
+
+    #[test]
+    fn short_move_on_space_still_types_space() {
+        let mut k = kb_lang(Lang::Ru);
+        let fx = space_swipe(&mut k, 10.0);
+        assert_eq!(k.lang(), Lang::Ru);
+        assert!(fx.contains(&commit(" ")));
+    }
+
+    #[test]
+    fn leaving_space_vertically_cancels() {
+        let mut k = kb_lang(Lang::Ru);
+        let (x, y) = center(&k, " ");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.touch(TouchAction::Move, 1, x, y - 200.0, 5, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y - 200.0, 10, &mut fx);
+        assert!(!fx.contains(&commit(" ")));
+        assert_eq!(k.lang(), Lang::Ru);
+    }
+
+    #[test]
+    fn language_survives_reset() {
+        let mut k = kb_lang(Lang::Ru);
+        space_swipe(&mut k, -120.0);
+        k.reset(0);
+        assert_eq!(k.lang(), Lang::En);
+    }
+
+    // ---------------------------------------------------- долгое нажатие («ё», «ъ»)
+
+    #[test]
+    fn short_tap_on_e_types_e() {
+        let mut k = kb_lang(Lang::Ru);
+        assert!(tap(&mut k, "е").contains(&commit("е")));
+    }
+
+    #[test]
+    fn long_press_e_types_yo_instead_of_e() {
+        let mut k = kb_lang(Lang::Ru);
+        let (x, y) = center(&k, "е");
+        let mut fx = Vec::new();
+        let out = k.touch(TouchAction::Down, 1, x, y, 1000, &mut fx);
+        assert!(out.start_tick);
+
+        fx.clear();
+        assert!(k.tick(1100, &mut fx), "ждём дальше");
+        assert!(fx.is_empty());
+
+        assert!(!k.tick(1000 + LONG_PRESS_MS, &mut fx), "таймер больше не нужен");
+        assert!(fx.contains(&commit("ё")));
+
+        fx.clear();
+        k.touch(TouchAction::Up, 1, x, y, 1500, &mut fx);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_))), "«е» не добавляется");
+    }
+
+    #[test]
+    fn long_press_soft_sign_with_shift_types_capital_hard_sign() {
+        let mut k = kb_lang(Lang::Ru);
+        tap(&mut k, "⇧");
+        let (x, y) = center(&k, "ь");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.tick(LONG_PRESS_MS, &mut fx);
+        assert!(fx.contains(&commit("Ъ")));
+        // Shift был однократным — сброшен.
+        assert!(tap(&mut k, "а").contains(&commit("а")));
+    }
+
+    #[test]
+    fn moving_off_key_cancels_long_press() {
+        let mut k = kb_lang(Lang::Ru);
+        let (x, y) = center(&k, "е");
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.touch(TouchAction::Move, 1, x, y + 200.0, 50, &mut fx);
+        assert!(!k.tick(LONG_PRESS_MS + 10, &mut fx));
+        assert!(!fx.contains(&commit("ё")));
+    }
+
+    #[test]
+    fn hint_shows_alt_char() {
+        let mut k = kb_lang(Lang::Ru);
+        let hint_of = |k: &Keyboard, label: &str| {
+            let kr = k.rects.iter().find(|r| r.key.label == label).unwrap();
+            k.hint_for(&kr.key)
+        };
+        assert_eq!(hint_of(&k, "е"), "ё");
+        assert_eq!(hint_of(&k, "а"), "");
+        tap(&mut k, "⇧");
+        assert_eq!(hint_of(&k, "ь"), "Ъ");
     }
 }

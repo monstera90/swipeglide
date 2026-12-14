@@ -1,3 +1,4 @@
+// Версия: 1.0 (14.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -8,11 +9,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, MutexGuard};
 
 use jni::errors::Result as JResult;
-use jni::objects::{GlobalRef, JClass, JObject, JValue};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::JNIEnv;
 
+use crate::dictionary;
 use crate::keyboard::{Effect, Keyboard, TouchAction};
+use crate::layout::Lang;
 use crate::settings;
 
 /// HapticFeedbackConstants.KEYBOARD_TAP
@@ -72,6 +75,9 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                     "(I)Z",
                     &[JValue::Int(HAPTIC_KEYBOARD_TAP)],
                 )
+                .map(|_| ()),
+            Effect::LangChanged(code) => env
+                .call_method(service, "onLangChanged", "(I)V", &[JValue::Int(code)])
                 .map(|_| ()),
         };
         if result.is_err() {
@@ -168,6 +174,39 @@ pub extern "system" fn Java_com_swipeglide_Native_resize(
     })
 }
 
+/// Выбрать язык раскладки (код как в `Lang::code`); `true`, если раскладка изменилась.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setLang(
+    _env: JNIEnv,
+    _class: JClass,
+    code: jint,
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.set_lang(Lang::from_code(code)) as jboolean,
+        None => 0,
+    })
+}
+
+/// Загрузить словарь языка из текста файла `dict/<язык>.txt`. Возвращает число слов (0 — ошибка).
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_dictLoad(
+    mut env: JNIEnv,
+    _class: JClass,
+    lang: jint,
+    text: JString,
+) -> jint {
+    guard(0, || {
+        let parsed: Option<String> = env.get_string(&text).ok().map(|s| s.into());
+        match parsed {
+            Some(s) => dictionary::load(Lang::from_code(lang), &s) as jint,
+            None => {
+                clear_exception(&mut env);
+                0
+            }
+        }
+    })
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_swipeglide_Native_reset(
     _env: JNIEnv,
@@ -241,6 +280,30 @@ fn set_text_size(env: &mut JNIEnv, paint: &GlobalRef, size: f32) -> JResult<()> 
         .map(|_| ())
 }
 
+fn draw_text(
+    env: &mut JNIEnv,
+    canvas: &JObject,
+    paint: &GlobalRef,
+    text: &str,
+    x: f32,
+    y: f32,
+) -> JResult<()> {
+    let s = env.new_string(text)?;
+    env.call_method(
+        canvas,
+        "drawText",
+        "(Ljava/lang/String;FFLandroid/graphics/Paint;)V",
+        &[
+            JValue::Object(&s),
+            JValue::Float(x),
+            JValue::Float(y),
+            JValue::Object(paint.as_obj()),
+        ],
+    )?;
+    let _ = env.delete_local_ref(s);
+    Ok(())
+}
+
 fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
     let (frame, paint) = {
         let g = lock();
@@ -265,15 +328,18 @@ fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
         ],
     )?;
 
-    // Метрики шрифта для крупного и мелкого размера: (ascent, descent).
-    let mut metrics = [(0.0f32, 0.0f32); 2];
-    for (i, size) in [frame.big_text, frame.small_text].iter().enumerate() {
+    // Метрики шрифта для крупного, мелкого и подсказочного размера: (ascent, descent).
+    let mut metrics = [(0.0f32, 0.0f32); 3];
+    for (i, size) in [frame.big_text, frame.small_text, frame.hint_text]
+        .iter()
+        .enumerate()
+    {
         set_text_size(env, &paint, *size)?;
         let ascent = env.call_method(&paint, "ascent", "()F", &[])?.f()?;
         let descent = env.call_method(&paint, "descent", "()F", &[])?.f()?;
         metrics[i] = (ascent, descent);
     }
-    let mut current_small = true; // последний выставленный размер — мелкий
+    let mut current_size = frame.hint_text; // последний выставленный размер
 
     for key in &frame.keys {
         set_color(env, &paint, key.color)?;
@@ -296,31 +362,38 @@ fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
             continue;
         }
         set_color(env, &paint, frame.text_color)?;
-        if key.small != current_small {
-            let size = if key.small {
-                frame.small_text
-            } else {
-                frame.big_text
-            };
+        let size = if key.small {
+            frame.small_text
+        } else {
+            frame.big_text
+        };
+        if (size - current_size).abs() > 0.01 {
             set_text_size(env, &paint, size)?;
-            current_small = key.small;
+            current_size = size;
         }
         let (ascent, descent) = metrics[if key.small { 1 } else { 0 }];
         let baseline = key.rect.center_y() - (descent + ascent) / 2.0;
-
-        let text = env.new_string(key.label.as_str())?;
-        env.call_method(
+        draw_text(
+            env,
             canvas,
-            "drawText",
-            "(Ljava/lang/String;FFLandroid/graphics/Paint;)V",
-            &[
-                JValue::Object(&text),
-                JValue::Float(key.rect.center_x()),
-                JValue::Float(baseline),
-                JValue::Object(paint.as_obj()),
-            ],
+            &paint,
+            key.label.as_str(),
+            key.rect.center_x(),
+            baseline,
         )?;
-        let _ = env.delete_local_ref(text);
+
+        // Подсказка долгого нажатия («ё» над «е») — приглушённо, в правом верхнем углу.
+        if !key.hint.is_empty() {
+            set_color(env, &paint, frame.hint_color)?;
+            if (frame.hint_text - current_size).abs() > 0.01 {
+                set_text_size(env, &paint, frame.hint_text)?;
+                current_size = frame.hint_text;
+            }
+            let hint_ascent = metrics[2].0;
+            let hint_x = key.rect.right - frame.hint_text * 0.75;
+            let hint_y = key.rect.top + frame.hint_text * 0.35 - hint_ascent;
+            draw_text(env, canvas, &paint, key.hint.as_str(), hint_x, hint_y)?;
+        }
     }
     Ok(())
 }

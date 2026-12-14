@@ -1,3 +1,4 @@
+// Версия: 1.0 (14.12)
 //! Экран-помощник: включить клавиатуру, выбрать её и проверить набор.
 //! Интерфейс собирается из Rust через JNI; Activity-оболочка на Kotlin
 //! реализует View.OnClickListener и передаёт нажатия сюда.
@@ -5,6 +6,8 @@
 use jni::errors::Result as JResult;
 use jni::objects::{JObject, JValue};
 use jni::JNIEnv;
+
+use crate::dictionary;
 
 const ID_ENABLE: i32 = 1001;
 const ID_CHOOSE: i32 = 1002;
@@ -15,7 +18,9 @@ const ID_UPDATE_STATUS: i32 = 1004;
 const INTRO: &str = "SwipeGlide — клавиатура (каркас).\n\n\
 1. Включите её в настройках.\n\
 2. Выберите её как текущую.\n\
-3. Нажмите в поле ниже и проверьте набор.";
+3. Нажмите в поле ниже и проверьте набор.\n\n\
+Язык (русский / English) переключается свайпом по пробелу влево или вправо. \
+Долгое нажатие на «е» даёт «ё», на «ь» — «ъ».";
 
 fn set_text(env: &mut JNIEnv, view: &JObject, text: &str) -> JResult<()> {
     let s = env.new_string(text)?;
@@ -119,6 +124,15 @@ pub fn build(env: &mut JNIEnv, activity: &JObject) -> JResult<()> {
     )?;
     env.call_method(&status, "setId", "(I)V", &[JValue::Int(ID_UPDATE_STATUS)])?;
     add_view(env, &column, &status)?;
+
+    // Сколько слов загружено в словари (если «не загружен» — словарь не попал в сборку).
+    let dicts = env.new_object(
+        "android/widget/TextView",
+        "(Landroid/content/Context;)V",
+        &[JValue::Object(activity)],
+    )?;
+    set_text(env, &dicts, &dictionary::summary())?;
+    add_view(env, &column, &dicts)?;
 
     let field = env.new_object(
         "android/widget/EditText",

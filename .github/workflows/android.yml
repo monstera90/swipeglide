@@ -1,5 +1,5 @@
 name: Android APK
-# Версия: 1.2 (13.12) — сборка подписанного APK клавиатуры SwipeGlide.
+# Версия: 2.0 (14.12) — сборка подписанного APK клавиатуры SwipeGlide.
 # Адрес репозитория вшивается в APK (-PgithubRepo): по нему приложение само находит новый релиз.
 # Вся логика клавиатуры написана на Rust (папка rust/): сначала cargo-ndk собирает libswipeglide.so
 # под arm64-v8a, armeabi-v7a и x86_64, затем Gradle упаковывает её в APK вместе с Kotlin-оболочками.
@@ -118,6 +118,12 @@ jobs:
           cd rust
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "$OUT" build --release
           ls -l "$OUT"/*/
+
+      - name: Собрать словари (русский и английский)
+        # Скачивает частотные списки, чистит и кладёт в assets (tools/build_dict.py, docs/DICTIONARIES.md).
+        # Пока набор от словарей не зависит, сбой не валит сборку: экран-помощник покажет «не загружен».
+        continue-on-error: true
+        run: python3 tools/build_dict.py --out "${{ steps.prep.outputs.dir }}/app/src/main/assets/dict"
 
       - name: Декодировать keystore
         env:

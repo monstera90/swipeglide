@@ -1,4 +1,5 @@
 package com.swipeglide
+// Версия: 1.0 (14.12)
 
 import android.app.Activity
 import android.os.Bundle
@@ -11,6 +12,8 @@ class SettingsActivity : Activity(), View.OnClickListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Словари нужны до построения экрана: он показывает, сколько слов загружено.
+        Dictionaries.load(this)
         Native.settingsCreate(this)
         // При каждом открытии экрана тихо проверяем, нет ли новой сборки на GitHub.
         updater.check(manual = false)

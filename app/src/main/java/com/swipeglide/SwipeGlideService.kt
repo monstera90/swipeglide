@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.2 (13.12)
+// Версия: 2.0 (14.12)
 
 import android.inputmethodservice.InputMethodService
 import android.graphics.Color
@@ -10,7 +10,7 @@ import android.view.inputmethod.EditorInfo
 
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
- * Логика в Rust; Rust вызывает отсюда [commit], [sendKey] и [editorAction].
+ * Логика в Rust; Rust вызывает отсюда [commit], [sendKey], [editorAction] и [onLangChanged].
  */
 class SwipeGlideService : InputMethodService() {
 
@@ -19,10 +19,15 @@ class SwipeGlideService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         navBarDark()
+        // Словари читаются в фоне: набор от них пока не зависит.
+        val app = applicationContext
+        Thread { Dictionaries.load(app) }.start()
     }
 
     override fun onCreateInputView(): View {
         val view = KeyboardView(this, this)
+        // Язык, выбранный в прошлый раз (по умолчанию русский).
+        Native.setLang(Prefs.lang(this))
         keyboard = view
         return view
     }
@@ -74,6 +79,11 @@ class SwipeGlideService : InputMethodService() {
 
     fun editorAction(action: Int) {
         currentInputConnection?.performEditorAction(action)
+    }
+
+    /** Язык переключили свайпом по пробелу: запоминаем выбор. */
+    fun onLangChanged(code: Int) {
+        Prefs.setLang(this, code)
     }
 
     private companion object {

@@ -1,4 +1,54 @@
+// Версия: 1.0 (14.12)
 //! Раскладки клавиатуры.
+
+/// Язык раскладки. Код (`code`) общий с Kotlin: 0 — русский, 1 — English.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lang {
+    Ru,
+    En,
+}
+
+impl Lang {
+    /// Порядок переключения свайпом по пробелу.
+    pub const ALL: [Lang; 2] = [Lang::Ru, Lang::En];
+
+    pub fn code(self) -> i32 {
+        match self {
+            Lang::Ru => 0,
+            Lang::En => 1,
+        }
+    }
+
+    /// Неизвестный код — русский (основной язык).
+    pub fn from_code(code: i32) -> Lang {
+        if code == 1 {
+            Lang::En
+        } else {
+            Lang::Ru
+        }
+    }
+
+    /// Название для подписи на пробеле.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::Ru => "Русский",
+            Lang::En => "English",
+        }
+    }
+
+    fn index(self) -> usize {
+        self.code() as usize
+    }
+
+    pub fn next(self) -> Lang {
+        Lang::ALL[(self.index() + 1) % Lang::ALL.len()]
+    }
+
+    pub fn prev(self) -> Lang {
+        let n = Lang::ALL.len();
+        Lang::ALL[(self.index() + n - 1) % n]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyKind {
@@ -13,11 +63,13 @@ pub enum KeyKind {
 }
 
 /// `weight` — ширина клавиши относительно остальных в ряду.
+/// `alt` — символ долгого нажатия («ё» на «е», «ъ» на «ь»).
 #[derive(Clone, Debug)]
 pub struct Key {
     pub label: String,
     pub kind: KeyKind,
     pub weight: f32,
+    pub alt: Option<char>,
 }
 
 impl Key {
@@ -26,11 +78,17 @@ impl Key {
             label: label.to_string(),
             kind,
             weight,
+            alt: None,
         }
     }
 
     fn ch(c: char) -> Key {
         Key::new(&c.to_string(), KeyKind::Char, 1.0)
+    }
+
+    fn with_alt(mut self, alt: char) -> Key {
+        self.alt = Some(alt);
+        self
     }
 }
 
@@ -38,12 +96,22 @@ fn chars(s: &str) -> Vec<Key> {
     s.chars().map(Key::ch).collect()
 }
 
+/// Буквы строки; для пар (основная, дополнительная) задаётся символ долгого нажатия.
+fn chars_alt(s: &str, alts: &[(char, char)]) -> Vec<Key> {
+    s.chars()
+        .map(|c| match alts.iter().find(|(base, _)| *base == c) {
+            Some((_, alt)) => Key::ch(c).with_alt(*alt),
+            None => Key::ch(c),
+        })
+        .collect()
+}
+
 fn spacer(weight: f32) -> Key {
     Key::new("", KeyKind::Spacer, weight)
 }
 
-fn backspace() -> Key {
-    Key::new("⌫", KeyKind::Backspace, 1.5)
+fn backspace(weight: f32) -> Key {
+    Key::new("⌫", KeyKind::Backspace, weight)
 }
 
 fn bottom_row(toggle_label: &str, toggle_kind: KeyKind) -> Vec<Key> {
@@ -56,15 +124,23 @@ fn bottom_row(toggle_label: &str, toggle_kind: KeyKind) -> Vec<Key> {
     ]
 }
 
-/// Буквы. Сумма весов в каждом ряду = 10.
-pub fn letters() -> Vec<Vec<Key>> {
+/// Буквы выбранного языка. Четыре ряда; последний — служебный (символы, запятая, пробел, точка, Enter).
+pub fn letters(lang: Lang) -> Vec<Vec<Key>> {
+    match lang {
+        Lang::En => letters_en(),
+        Lang::Ru => letters_ru(),
+    }
+}
+
+/// Английская QWERTY. Сумма весов в каждом ряду = 10.
+fn letters_en() -> Vec<Vec<Key>> {
     let mut row2 = vec![spacer(0.5)];
     row2.extend(chars("asdfghjkl"));
     row2.push(spacer(0.5));
 
     let mut row3 = vec![Key::new("⇧", KeyKind::Shift, 1.5)];
     row3.extend(chars("zxcvbnm"));
-    row3.push(backspace());
+    row3.push(backspace(1.5));
 
     vec![
         chars("qwertyuiop"),
@@ -74,11 +150,24 @@ pub fn letters() -> Vec<Vec<Key>> {
     ]
 }
 
-/// Цифры и символы. Сумма весов в каждом ряду = 10.
+/// Русская ЙЦУКЕН (11 + 11 + 9 букв). «ё» — долгое нажатие на «е», «ъ» — на «ь».
+/// Суммы весов рядов: 11, 11, 11.6, 10 (ширина клавиши считается в пределах своего ряда).
+fn letters_ru() -> Vec<Vec<Key>> {
+    let row1 = chars_alt("йцукенгшщзх", &[('е', 'ё')]);
+    let row2 = chars("фывапролджэ");
+
+    let mut row3 = vec![Key::new("⇧", KeyKind::Shift, 1.3)];
+    row3.extend(chars_alt("ячсмитьбю", &[('ь', 'ъ')]));
+    row3.push(backspace(1.3));
+
+    vec![row1, row2, row3, bottom_row("?123", KeyKind::ToSymbols)]
+}
+
+/// Цифры и символы (общие для всех языков). Сумма весов в каждом ряду = 10.
 pub fn symbols() -> Vec<Vec<Key>> {
     let mut row3 = vec![spacer(1.5)];
     row3.extend(chars("*\"':;!?"));
-    row3.push(backspace());
+    row3.push(backspace(1.5));
 
     vec![
         chars("1234567890"),
@@ -97,15 +186,72 @@ mod tests {
     }
 
     #[test]
-    fn rows_sum_to_ten() {
-        for row in letters().iter().chain(symbols().iter()) {
+    fn english_and_symbol_rows_sum_to_ten() {
+        for row in letters(Lang::En).iter().chain(symbols().iter()) {
             assert!((sum(row) - 10.0).abs() < 1e-4, "ряд {:?}", row);
         }
     }
 
     #[test]
+    fn russian_rows_have_expected_widths() {
+        let ru = letters(Lang::Ru);
+        for (row, want) in ru.iter().zip([11.0f32, 11.0, 11.6, 10.0]) {
+            assert!((sum(row) - want).abs() < 1e-4, "ряд {:?}", row);
+        }
+    }
+
+    #[test]
     fn four_rows_each() {
-        assert_eq!(letters().len(), 4);
+        assert_eq!(letters(Lang::En).len(), 4);
+        assert_eq!(letters(Lang::Ru).len(), 4);
         assert_eq!(symbols().len(), 4);
+    }
+
+    #[test]
+    fn russian_letters_are_cyrillic_and_complete() {
+        // 11 + 11 + 9 = 31 буква; «ё» и «ъ» — на долгом нажатии, всего 33 буквы алфавита.
+        let ru = letters(Lang::Ru);
+        let mut labels: Vec<char> = Vec::new();
+        for row in ru.iter().take(3) {
+            for key in row.iter().filter(|k| k.kind == KeyKind::Char) {
+                labels.push(key.label.chars().next().unwrap());
+                if let Some(alt) = key.alt {
+                    labels.push(alt);
+                }
+            }
+        }
+        assert_eq!(labels.len(), 33);
+        for c in labels {
+            assert!(
+                ('\u{0430}'..='\u{044F}').contains(&c) || c == '\u{0451}',
+                "не кириллица: {:?}",
+                c
+            );
+        }
+    }
+
+    #[test]
+    fn russian_alts() {
+        let ru = letters(Lang::Ru);
+        let find = |label: &str| {
+            ru.iter()
+                .flatten()
+                .find(|k| k.label == label)
+                .and_then(|k| k.alt)
+        };
+        assert_eq!(find("е"), Some('ё'));
+        assert_eq!(find("ь"), Some('ъ'));
+        assert_eq!(find("а"), None);
+    }
+
+    #[test]
+    fn lang_cycle_and_codes() {
+        assert_eq!(Lang::Ru.next(), Lang::En);
+        assert_eq!(Lang::En.next(), Lang::Ru);
+        assert_eq!(Lang::Ru.prev(), Lang::En);
+        for l in Lang::ALL {
+            assert_eq!(Lang::from_code(l.code()), l);
+        }
+        assert_eq!(Lang::from_code(99), Lang::Ru);
     }
 }
