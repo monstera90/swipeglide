@@ -1,4 +1,4 @@
-// Версия: 1.8 (14.12)
+// Версия: 1.9 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -31,6 +31,7 @@
 //! свободного места (`float_fx`, `float_fy`: 0…1000 — слева направо, сверху вниз) и после
 //! перетаскивания уходит наружу эффектом `Effect::FloatMoved`.
 
+use crate::color;
 use crate::decoder;
 use crate::dictionary::{self, Dictionary};
 use crate::layout::{self, Key, KeyKind, Lang};
@@ -241,6 +242,8 @@ pub struct Keyboard {
     menu: bool,
     /// Плавающий режим включён.
     floating: bool,
+    /// Выбранный цвет клавиатуры (ARGB), 0 — стандартный.
+    theme: u32,
     /// Положение плавающей панели: доли свободного места по горизонтали и вертикали (0…1).
     float_fx: f32,
     float_fy: f32,
@@ -296,6 +299,7 @@ impl Keyboard {
             symbols: false,
             menu: false,
             floating: false,
+            theme: 0,
             float_fx: 0.5,
             float_fy: 1.0,
             screen_h: 0.0,
@@ -322,6 +326,11 @@ impl Keyboard {
             #[cfg(test)]
             test_user: None,
         }
+    }
+
+    /// Цвет клавиатуры из настроек (ARGB, 0 — стандартный).
+    pub fn set_color(&mut self, color: u32) {
+        self.theme = color;
     }
 
     /// Включить или выключить автоматический пробел после слова, введённого свайпом.
@@ -675,7 +684,7 @@ impl Keyboard {
                 right: (left + kw * 0.5).min(ox + kw - gap),
                 bottom: toggle.rect.bottom,
             },
-            color: COLOR_BG,
+            color: color::palette(self.theme).bg,
             label: "Плавающий режим".to_string(),
             small: true,
             hint: String::new(),
@@ -751,6 +760,7 @@ impl Keyboard {
 
     /// Всё, что нужно нарисовать.
     pub fn frame(&self) -> Frame {
+        let palette = color::palette(self.theme);
         let mut keys: Vec<DrawKey> = self
             .rects
             .iter()
@@ -758,7 +768,7 @@ impl Keyboard {
             .map(|(idx, kr)| {
                 let is_pressed = self.pressed.iter().any(|p| p.1 == idx);
                 let color = if is_pressed {
-                    COLOR_KEY_PRESSED
+                    palette.pressed
                 } else if kr.key.kind == KeyKind::Shift && self.shift != Shift::Off {
                     COLOR_KEY_ACCENT
                 } else if kr.key.kind == KeyKind::FloatToggle && self.floating {
@@ -767,9 +777,9 @@ impl Keyboard {
                     kr.key.kind,
                     KeyKind::Char | KeyKind::Space | KeyKind::FloatToggle
                 ) {
-                    COLOR_KEY
+                    palette.key
                 } else {
-                    COLOR_KEY_SPECIAL
+                    palette.special
                 };
                 let label = self.label_for(&kr.key);
                 let small = label.chars().count() > 1;
@@ -804,21 +814,21 @@ impl Keyboard {
         Frame {
             width: self.width,
             height: self.height,
-            bg: COLOR_BG,
-            text_color: COLOR_TEXT,
+            bg: palette.bg,
+            text_color: palette.text,
             corner: self.corner(),
             big_text: 20.0 * self.sp,
             small_text: 14.0 * self.sp,
             hint_text: 11.0 * self.sp,
-            hint_color: COLOR_HINT,
+            hint_color: palette.hint,
             keys,
             trail,
-            trail_color: COLOR_TRAIL,
+            trail_color: palette.trail,
             trail_width: TRAIL_WIDTH_DP * self.density,
             panel: self.panel_rect(),
             panel_corner: self.corner() * 2.0,
             handle,
-            handle_color: COLOR_HANDLE,
+            handle_color: palette.handle,
         }
     }
 

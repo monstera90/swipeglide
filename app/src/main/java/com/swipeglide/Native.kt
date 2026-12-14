@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.4 (14.12)
+// Версия: 1.5 (14.12)
 
 import android.graphics.Canvas
 
@@ -59,6 +59,16 @@ object Native {
 
     /** true — таймер повтора нужен и дальше. */
     @JvmStatic external fun tick(now: Long): Boolean
+
+    // Цвет (0 — стандартный)
+    @JvmStatic external fun setColor(color: Int)
+    @JvmStatic external fun isLight(color: Int): Boolean
+
+    // Выбор цвета (ColorPickerView). Часть палитры: 0 — мимо, 1 — бегунок, 2 — круг.
+    @JvmStatic external fun pickerSet(color: Int)
+    @JvmStatic external fun pickerHit(x: Float, y: Float, height: Float): Int
+    @JvmStatic external fun pickerMove(part: Int, x: Float, y: Float, height: Float): Int
+    @JvmStatic external fun pickerPixels(width: Int, height: Int): IntArray
 
     // Экран-помощник
     @JvmStatic external fun settingsCreate(activity: Any)

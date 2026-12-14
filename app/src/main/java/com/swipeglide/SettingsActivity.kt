@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.2 (14.12)
+// Версия: 1.3 (14.12)
 
 import android.app.Activity
 import android.os.Bundle
@@ -44,6 +44,10 @@ class SettingsActivity : Activity(), View.OnClickListener {
             Prefs.setLearnWords(this, (v as CheckBox).isChecked)
             return
         }
+        if (v.id == ID_RESET_COLOR) {
+            findViewById<ColorPickerView>(ID_COLOR)?.reset()
+            return
+        }
         Native.settingsClick(this, v.id)
     }
 
@@ -53,5 +57,9 @@ class SettingsActivity : Activity(), View.OnClickListener {
 
         /** Совпадает с ID_LEARN_WORDS в rust/src/settings.rs. */
         const val ID_LEARN_WORDS = 1006
+
+        /** Совпадают с ID_COLOR и ID_RESET_COLOR в rust/src/settings.rs. */
+        const val ID_COLOR = 1008
+        const val ID_RESET_COLOR = 1009
     }
 }

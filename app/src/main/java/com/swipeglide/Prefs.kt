@@ -1,9 +1,10 @@
 package com.swipeglide
-// Версия: 1.4 (14.12)
+// Версия: 1.5 (14.12)
 
 import android.content.Context
+import android.content.SharedPreferences
 
-/** Настройки клавиатуры в SharedPreferences: язык, автоматический пробел после свайпа, запоминание слов, плавающий режим. */
+/** Настройки клавиатуры в SharedPreferences: язык, автоматический пробел после свайпа, запоминание слов, плавающий режим, цвет. */
 object Prefs {
     private const val FILE = "swipeglide"
     private const val KEY_LANG = "lang"
@@ -12,6 +13,24 @@ object Prefs {
     private const val KEY_FLOATING = "floating"
     private const val KEY_FLOAT_X = "float_x"
     private const val KEY_FLOAT_Y = "float_y"
+    const val KEY_COLOR = "color"
+
+    /** Цвет клавиатуры (ARGB), 0 — стандартный. */
+    fun color(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(KEY_COLOR, 0)
+
+    fun setColor(context: Context, color: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(KEY_COLOR, color).apply()
+    }
+
+    /** Следить за изменением настроек. Слушателя должен хранить вызывающий. */
+    fun listen(context: Context, listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unlisten(context: Context, listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(listener)
+    }
 
     /** Код языка как в Rust (layout::Lang::code): 0 — русский (по умолчанию), 1 — English. */
     fun lang(context: Context): Int =

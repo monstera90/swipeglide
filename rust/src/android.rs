@@ -1,4 +1,4 @@
-// Версия: 1.7 (14.12)
+// Версия: 1.8 (14.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -10,9 +10,10 @@ use std::sync::{Mutex, MutexGuard};
 
 use jni::errors::Result as JResult;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
+use jni::sys::{jboolean, jfloat, jint, jintArray, jlong, jstring};
 use jni::JNIEnv;
 
+use crate::color::{self, Picker};
 use crate::dictionary;
 use crate::keyboard::{Effect, Keyboard, Rect, TouchAction};
 use crate::layout::Lang;
@@ -694,6 +695,89 @@ pub extern "system" fn Java_com_swipeglide_Native_draw(
         if draw_impl(&mut env, &canvas).is_err() {
             clear_exception(&mut env);
         }
+    })
+}
+
+// ------------------------------------------------------------ цвет
+
+/// Палитра выбора цвета на экране настроек.
+static PICKER: Mutex<Picker> = Mutex::new(Picker::new());
+
+fn picker() -> MutexGuard<'static, Picker> {
+    PICKER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setColor(
+    _env: JNIEnv,
+    _class: JClass,
+    value: jint,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.set_color(value as u32);
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_isLight(
+    _env: JNIEnv,
+    _class: JClass,
+    value: jint,
+) -> jboolean {
+    color::is_light(value as u32) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_pickerSet(
+    _env: JNIEnv,
+    _class: JClass,
+    value: jint,
+) {
+    guard((), || picker().set(value as u32))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_pickerHit(
+    _env: JNIEnv,
+    _class: JClass,
+    x: jfloat,
+    y: jfloat,
+    height: jfloat,
+) -> jint {
+    guard(color::PART_NONE, || picker().hit(x, y, height))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_pickerMove(
+    _env: JNIEnv,
+    _class: JClass,
+    part: jint,
+    x: jfloat,
+    y: jfloat,
+    height: jfloat,
+) -> jint {
+    guard(0, || picker().drag(part, x, y, height) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_pickerPixels(
+    mut env: JNIEnv,
+    _class: JClass,
+    width: jint,
+    height: jint,
+) -> jintArray {
+    guard(std::ptr::null_mut(), || {
+        let pixels = picker().pixels(width.max(0) as usize, height.max(0) as usize);
+        let array = env.new_int_array(pixels.len() as i32).and_then(|a| {
+            env.set_int_array_region(&a, 0, &pixels)?;
+            Ok(a.into_raw())
+        });
+        array.unwrap_or_else(|_| {
+            clear_exception(&mut env);
+            std::ptr::null_mut()
+        })
     })
 }
 

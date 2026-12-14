@@ -1,6 +1,7 @@
 package com.swipeglide
-// Версия: 2.7 (14.12)
+// Версия: 2.8 (14.12)
 
+import android.content.SharedPreferences
 import android.inputmethodservice.InputMethodService
 import android.inputmethodservice.InputMethodService.Insets
 import android.graphics.Color
@@ -20,14 +21,30 @@ class SwipeGlideService : InputMethodService() {
 
     private var keyboard: KeyboardView? = null
 
+    // Цвет меняют на экране настроек, пока клавиатура может быть открыта: применяем сразу.
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == Prefs.KEY_COLOR) {
+            Native.setColor(Prefs.color(this))
+            keyboard?.invalidate()
+            navBarDark()
+            navIcons()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        Prefs.listen(this, prefsListener)
         navBarDark()
         // Словари читаются в фоне: набор от них пока не зависит.
         val app = applicationContext
         Thread { Dictionaries.load(app) }.start()
         // Личные слова (то, что пользователь набирал по буквам) — из файлов в Rust.
         UserWords.load(app)
+    }
+
+    override fun onDestroy() {
+        Prefs.unlisten(this, prefsListener)
+        super.onDestroy()
     }
 
     override fun onCreateInputView(): View {
@@ -37,6 +54,7 @@ class SwipeGlideService : InputMethodService() {
         Native.setAutoSpace(Prefs.autoSpace(this))
         Native.setFloating(Prefs.floating(this))
         Native.setFloatPos(Prefs.floatX(this), Prefs.floatY(this))
+        Native.setColor(Prefs.color(this))
         keyboard = view
         return view
     }
@@ -55,7 +73,7 @@ class SwipeGlideService : InputMethodService() {
         keyboard?.refreshInset()
         keyboard?.invalidate()
         navBarDark()
-        lightNavIconsOff()
+        navIcons()
     }
 
     // Пароли, e-mail и адреса в личный словарь не попадают (как и поля, где ввод вовсе не запоминают:
@@ -74,25 +92,33 @@ class SwipeGlideService : InputMethodService() {
         }
     }
 
-    // Нижняя навигационная панель того же цвета, что и клавиатура (COLOR_BG в rust/src/keyboard.rs).
+    // Нижняя навигационная панель того же цвета, что и клавиатура (выбранный цвет или COLOR_BG).
     @Suppress("DEPRECATION")
     private fun navBarDark() {
         runCatching {
             val w = window?.window ?: return
             // В плавающем режиме клавиатура не занимает низ экрана: панель навигации прозрачная.
-            val color = if (Prefs.floating(this)) Color.TRANSPARENT else NAV_BAR_COLOR
+            val chosen = Prefs.color(this)
+            // До Android 11 значки панели остаются светлыми: под ними светлый цвет не ставим.
+            val keep = chosen == 0 || (Build.VERSION.SDK_INT < 30 && Native.isLight(chosen))
+            val color = when {
+                Prefs.floating(this) -> Color.TRANSPARENT
+                keep -> NAV_BAR_COLOR
+                else -> chosen
+            }
             w.navigationBarColor = color
             if (Build.VERSION.SDK_INT >= 28) w.navigationBarDividerColor = color
             if (Build.VERSION.SDK_INT >= 29) w.isNavigationBarContrastEnforced = false
         }
     }
 
-    // Тёмный фон клавиатуры: иконки навигационной панели должны быть светлыми.
-    private fun lightNavIconsOff() {
+    // Значки навигационной панели: светлые на тёмной клавиатуре, тёмные на светлой.
+    private fun navIcons() {
         if (Build.VERSION.SDK_INT >= 30) {
+            val light = !Prefs.floating(this) && Native.isLight(Prefs.color(this))
             runCatching {
                 window?.window?.insetsController?.setSystemBarsAppearance(
-                    0,
+                    if (light) WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS else 0,
                     WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
                 )
             }

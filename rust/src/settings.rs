@@ -1,4 +1,4 @@
-// Версия: 1.2 (14.12)
+// Версия: 1.3 (14.12)
 //! Экран-помощник: включить клавиатуру, выбрать её и проверить набор.
 //! Интерфейс собирается из Rust через JNI; Activity-оболочка на Kotlin
 //! реализует View.OnClickListener и передаёт нажатия сюда.
@@ -21,6 +21,9 @@ const ID_AUTO_SPACE: i32 = 1005;
 const ID_LEARN_WORDS: i32 = 1006;
 /// Кнопка «Очистить мои слова»: работа с файлами — в Kotlin (SettingsActivity.clearUserWords).
 const ID_CLEAR_WORDS: i32 = 1007;
+/// Палитра цвета (ColorPickerView.kt) и кнопка возврата к стандартному (SettingsActivity).
+const ID_COLOR: i32 = 1008;
+const ID_RESET_COLOR: i32 = 1009;
 
 const INTRO: &str = "SwipeGlide — клавиатура (каркас).\n\n\
 1. Включите её в настройках.\n\
@@ -162,6 +165,24 @@ pub fn build(env: &mut JNIEnv, activity: &JObject) -> JResult<()> {
         "Запоминать набранные слова (получают приоритет при свайпе)",
     )?;
     add_button(env, &column, activity, ID_CLEAR_WORDS, "Очистить мои слова")?;
+
+    let title = env.new_object(
+        "android/widget/TextView",
+        "(Landroid/content/Context;)V",
+        &[JValue::Object(activity)],
+    )?;
+    set_text(env, &title, "Цвет клавиатуры")?;
+    env.call_method(&title, "setTextSize", "(F)V", &[JValue::Float(16.0)])?;
+    add_view(env, &column, &title)?;
+
+    let picker = env.new_object(
+        "com/swipeglide/ColorPickerView",
+        "(Landroid/content/Context;)V",
+        &[JValue::Object(activity)],
+    )?;
+    env.call_method(&picker, "setId", "(I)V", &[JValue::Int(ID_COLOR)])?;
+    add_view(env, &column, &picker)?;
+    add_button(env, &column, activity, ID_RESET_COLOR, "Стандартный цвет")?;
 
     let status = env.new_object(
         "android/widget/TextView",
