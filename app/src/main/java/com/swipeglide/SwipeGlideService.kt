@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.6 (14.12)
+// Версия: 2.7 (14.12)
 
 import android.inputmethodservice.InputMethodService
 import android.inputmethodservice.InputMethodService.Insets
@@ -13,7 +13,7 @@ import android.view.inputmethod.EditorInfo
 
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
- * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [deleteWord], [sendKey], [editorAction], [onLangChanged],
+ * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
  * [onFloatingChanged] и [onFloatMoved].
  */
 class SwipeGlideService : InputMethodService() {
@@ -137,6 +137,15 @@ class SwipeGlideService : InputMethodService() {
         val connection = currentInputConnection ?: return
         val before = connection.getTextBeforeCursor(after.length, 0)
         val needSpace = before == null || before.toString() == after
+        connection.commitText(if (needSpace) " $text" else text, 1)
+    }
+
+    // Вызывается из Rust: свайп-слово после текста, набранного не свайпом. Пробел нужен, если
+    // перед курсором буква, цифра или знак препинания.
+    fun commitGlide(text: String) {
+        val connection = currentInputConnection ?: return
+        val last = connection.getTextBeforeCursor(1, 0)?.lastOrNull()
+        val needSpace = last != null && (last.isLetterOrDigit() || last in ".,!?;:…)")
         connection.commitText(if (needSpace) " $text" else text, 1)
     }
 

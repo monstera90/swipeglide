@@ -1,4 +1,4 @@
-// Версия: 1.7 (14.12)
+// Версия: 1.8 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -15,6 +15,7 @@
 //! (свайпом или по буквам), а знак препинания встаёт вплотную к слову (пробел можно отключить
 //! настройкой). Нет словаря или подходящего слова — не вводится ничего.
 //! Свайп по пробелу (смена языка) и долгое нажатие («ё», «ъ») работают как раньше.
+//! Перед свайп-словом пробел ставится и после набранного по буквам (`Effect::CommitGlide`).
 //! Backspace сразу после свайпа удаляет всё введённое слово (`Effect::DeleteWord`);
 //! следующие нажатия и удержание удаляют по одному символу.
 //!
@@ -152,6 +153,9 @@ pub enum Effect {
     /// Вставить `text`, поставив перед ним пробел, если прямо перед курсором всё ещё стоит
     /// `after` (свайп-слово и знаки за ним). Иначе (поле очищено, курсор переставлен) — без пробела.
     CommitSpaced { after: String, text: String },
+    /// Свайп-слово, перед которым отложенного пробела нет (до него печатали по буквам, переставили
+    /// курсор и т. п.): пробел ставится, если перед курсором буква, цифра или знак препинания.
+    CommitGlide(String),
     /// Backspace сразу после свайпа: удалить слово `word` целиком, а с ним и пробел, поставленный
     /// перед ним после `after` (пусто — пробел не ставился). Если слова перед курсором уже нет,
     /// удаляется один символ.
@@ -1158,6 +1162,7 @@ impl Keyboard {
         });
         match previous {
             Some(after) => fx.push(Effect::CommitSpaced { after, text }),
+            None if self.auto_space => fx.push(Effect::CommitGlide(text)),
             None => fx.push(Effect::Commit(text)),
         }
     }
@@ -1632,9 +1637,13 @@ mod tests {
 
     fn only_commits(fx: &[Effect]) -> Vec<Effect> {
         fx.iter()
-            .filter(|e| matches!(e, Effect::Commit(_) | Effect::CommitSpaced { .. }))
+            .filter(|e| matches!(e, Effect::Commit(_) | Effect::CommitSpaced { .. } | Effect::CommitGlide(_)))
             .cloned()
             .collect()
+    }
+
+    fn swiped(text: &str) -> Effect {
+        Effect::CommitGlide(text.to_string())
     }
 
     fn spaced(after: &str, text: &str) -> Effect {
@@ -1739,7 +1748,7 @@ mod tests {
     fn glide_types_best_word_without_trailing_space() {
         let mut k = kb_with_dict(Lang::En, &EN_WORDS);
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
-        assert_eq!(only_commits(&fx), vec![commit("hello")], "ни одной отдельной буквы");
+        assert_eq!(only_commits(&fx), vec![swiped("hello")], "ни одной отдельной буквы");
     }
 
     #[test]
@@ -1781,6 +1790,14 @@ mod tests {
         let fx = tap(&mut k, "⌫");
         assert!(fx.contains(&Effect::SendKey(KEYCODE_DEL)));
         assert!(!fx.iter().any(|e| matches!(e, Effect::DeleteWord { .. })));
+    }
+
+    #[test]
+    fn glide_after_typed_word_asks_for_space() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        tap(&mut k, "q");
+        let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
+        assert_eq!(only_commits(&fx), vec![swiped("hello")]);
     }
 
     #[test]
@@ -1920,7 +1937,7 @@ mod tests {
     fn glide_prefers_user_word_between_identical_paths() {
         let mut k = kb_with_dict(Lang::En, &[("hell", 1000), ("hel", 900)]);
         let fx = glide(&mut k, &["h", "e", "l"]);
-        assert_eq!(only_commits(&fx), vec![commit("hell")]);
+        assert_eq!(only_commits(&fx), vec![swiped("hell")]);
         k.test_user = Some(dict_of(&[("hel", 5)]));
         let fx = glide(&mut k, &["h", "e", "l"]);
         assert_eq!(only_commits(&fx), vec![spaced("hell", "hel")]);
@@ -1931,7 +1948,7 @@ mod tests {
         let mut k = kb_with_dict(Lang::En, &[]);
         k.test_user = Some(dict_of(&[("hello", 1)]));
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
-        assert_eq!(only_commits(&fx), vec![commit("hello")]);
+        assert_eq!(only_commits(&fx), vec![swiped("hello")]);
     }
 
     #[test]
@@ -1941,7 +1958,7 @@ mod tests {
             &[("привет", 1000), ("приказ", 500), ("пока", 2000), ("прогон", 100)],
         );
         let fx = glide(&mut k, &["п", "р", "и", "в", "е", "т"]);
-        assert_eq!(only_commits(&fx), vec![commit("привет")]);
+        assert_eq!(only_commits(&fx), vec![swiped("привет")]);
     }
 
     #[test]
@@ -1949,7 +1966,7 @@ mod tests {
         let mut k = kb_with_dict(Lang::En, &EN_WORDS);
         tap(&mut k, "⇧");
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
-        assert_eq!(only_commits(&fx), vec![commit("Hello")]);
+        assert_eq!(only_commits(&fx), vec![swiped("Hello")]);
         assert!(tap(&mut k, "q").contains(&commit("q")), "Shift сброшен");
     }
 
@@ -1959,7 +1976,7 @@ mod tests {
         tap(&mut k, "⇧");
         tap(&mut k, "⇧");
         let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
-        assert_eq!(only_commits(&fx), vec![commit("HELLO")]);
+        assert_eq!(only_commits(&fx), vec![swiped("HELLO")]);
         assert!(tap(&mut k, "q").contains(&commit("Q")), "Caps остался");
     }
 
@@ -1993,7 +2010,7 @@ mod tests {
     fn glide_is_not_a_tap_on_the_first_letter() {
         let mut k = kb_with_dict(Lang::En, &[("it", 1000)]);
         let fx = glide(&mut k, &["i", "t"]);
-        assert_eq!(only_commits(&fx), vec![commit("it")], "ни «i», ни «t» отдельно");
+        assert_eq!(only_commits(&fx), vec![swiped("it")], "ни «i», ни «t» отдельно");
     }
 
     #[test]
@@ -2038,7 +2055,7 @@ mod tests {
         k.touch(TouchAction::Up, 2, ax, ay, t + 5, &mut fx);
         let t = glide_moves(&mut k, 1, &["e", "l", "l", "o"], t + 10, &mut fx);
         k.touch(TouchAction::Up, 1, ox, oy, t, &mut fx);
-        assert_eq!(only_commits(&fx), vec![commit("a"), commit("hello")]);
+        assert_eq!(only_commits(&fx), vec![commit("a"), swiped("hello")]);
     }
 
     #[test]
@@ -2095,7 +2112,7 @@ mod tests {
         // Сама кнопка ничего не вводит.
         assert!(!fx.iter().any(|e| matches!(
             e,
-            Effect::Commit(_) | Effect::CommitSpaced { .. } | Effect::SendKey(_)
+            Effect::Commit(_) | Effect::CommitSpaced { .. } | Effect::CommitGlide(_) | Effect::SendKey(_)
         )));
         assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::FloatToggle));
         assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::Char));

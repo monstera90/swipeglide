@@ -1,4 +1,4 @@
-// Версия: 1.6 (14.12)
+// Версия: 1.7 (14.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -74,6 +74,18 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                     .map(|_| ());
                 let _ = env.delete_local_ref(s);
                 let _ = env.delete_local_ref(a);
+                r
+            }),
+            Effect::CommitGlide(text) => env.new_string(text.as_str()).and_then(|s| {
+                let r = env
+                    .call_method(
+                        service,
+                        "commitGlide",
+                        "(Ljava/lang/String;)V",
+                        &[JValue::Object(&s)],
+                    )
+                    .map(|_| ());
+                let _ = env.delete_local_ref(s);
                 r
             }),
             Effect::DeleteWord { word, after } => env.new_string(word.as_str()).and_then(|w| {
