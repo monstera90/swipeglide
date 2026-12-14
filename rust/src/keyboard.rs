@@ -1,4 +1,4 @@
-// Версия: 1.2 (14.12)
+// Версия: 1.3 (14.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -30,6 +30,8 @@ const IME_ACTION_SEARCH: i32 = 3;
 const IME_ACTION_SEND: i32 = 4;
 const IME_ACTION_NEXT: i32 = 5;
 const IME_ACTION_DONE: i32 = 6;
+/// EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING: поле просит ничего не запоминать.
+const IME_FLAG_NO_PERSONALIZED_LEARNING: i32 = 0x0100_0000;
 
 pub const REPEAT_DELAY_MS: i64 = 400;
 pub const REPEAT_INTERVAL_MS: i64 = 50;
@@ -37,6 +39,9 @@ pub const REPEAT_INTERVAL_MS: i64 = 50;
 pub const LONG_PRESS_MS: i64 = 350;
 /// Горизонтальный свайп по пробелу (dp), после которого меняется язык.
 pub const LANG_SWIPE_DP: f32 = 40.0;
+/// Слова короче или длиннее не запоминаются в личный словарь (буквы).
+pub const MIN_LEARN_LEN: usize = 3;
+pub const MAX_LEARN_LEN: usize = 30;
 /// Сколько точек траектории свайпа хранить (защита от бесконечного жеста).
 pub const MAX_GLIDE_POINTS: usize = 2000;
 
@@ -118,6 +123,8 @@ pub enum Effect {
     Haptic,
     /// Язык переключён (код — `Lang::code`): Android сохраняет выбор.
     LangChanged(i32),
+    /// Слово набрано по буквам: запомнить его в личном словаре (слово, код языка `Lang::code`).
+    LearnWord(String, i32),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -184,9 +191,17 @@ pub struct Keyboard {
     glide: Option<Glide>,
     /// Ставить пробел после слова, введённого свайпом (настройка «Ставить пробел автоматически»).
     auto_space: bool,
+    /// Слово, которое сейчас набирают по буквам (нижний регистр): после пробела,
+    /// Enter или знака препинания оно уходит в личный словарь.
+    typed: String,
+    /// Запоминать набранные слова (настройка и тип поля; пароли и e-mail — нет).
+    learning: bool,
     /// Словарь для тестов: подменяет общее хранилище, чтобы тесты не мешали друг другу.
     #[cfg(test)]
     test_dict: Option<Dictionary>,
+    /// Личный словарь для тестов (вместо общего хранилища).
+    #[cfg(test)]
+    test_user: Option<Dictionary>,
 }
 
 impl Keyboard {
@@ -212,14 +227,26 @@ impl Keyboard {
             space_anchor: None,
             glide: None,
             auto_space: true,
+            typed: String::new(),
+            learning: true,
             #[cfg(test)]
             test_dict: None,
+            #[cfg(test)]
+            test_user: None,
         }
     }
 
     /// Включить или выключить автоматический пробел после слова, введённого свайпом.
     pub fn set_auto_space(&mut self, on: bool) {
         self.auto_space = on;
+    }
+
+    /// Включить или выключить запоминание набранных слов в личный словарь.
+    pub fn set_learning(&mut self, on: bool) {
+        self.learning = on;
+        if !on {
+            self.typed.clear();
+        }
     }
 
     /// Текущий язык раскладки.
@@ -234,6 +261,7 @@ impl Keyboard {
             return false;
         }
         self.lang = lang;
+        self.typed.clear();
         self.letters = layout::letters(lang);
         self.rebuild_rects();
         true
@@ -280,6 +308,7 @@ impl Keyboard {
         self.long_press = None;
         self.space_anchor = None;
         self.glide = None;
+        self.typed.clear();
         self.symbols = false;
         self.shift = Shift::Off;
         self.ime_options = ime_options;
@@ -466,6 +495,7 @@ impl Keyboard {
                     let kind = self.rects[idx].key.kind;
                     if kind == KeyKind::Backspace {
                         fx.push(Effect::SendKey(KEYCODE_DEL));
+                        self.typed.pop();
                         self.repeat_pointer = Some(id);
                         self.repeat_due = now + REPEAT_DELAY_MS;
                         out.start_tick = true;
@@ -600,6 +630,7 @@ impl Keyboard {
         }
         if self.repeat_pointer.is_some() && now >= self.repeat_due {
             fx.push(Effect::SendKey(KEYCODE_DEL));
+            self.typed.pop();
             self.repeat_due = now + REPEAT_INTERVAL_MS;
         }
         self.repeat_pointer.is_some() || self.long_press.is_some()
@@ -626,6 +657,7 @@ impl Keyboard {
             alt.to_string()
         };
         fx.push(Effect::Haptic);
+        self.track_typed(&text, fx);
         fx.push(Effect::Commit(text));
         if self.shift == Shift::Once {
             self.shift = Shift::Off;
@@ -692,13 +724,29 @@ impl Keyboard {
     /// Лучшее слово словаря текущего языка для траектории.
     fn decode_glide(&self, geo: &decoder::Geometry, pts: &[(f32, f32)]) -> Option<String> {
         if let Some(dict) = self.test_dictionary() {
-            return decoder::best(geo, dict, pts);
+            return decoder::best_with_user(geo, dict, self.test_user_dictionary(), pts);
         }
-        dictionary::with(self.lang, |d| d.and_then(|d| decoder::best(geo, d, pts)))
+        // Основного словаря может не быть (не загрузился) — личные слова всё равно работают.
+        dictionary::with_all(self.lang, |main, user| {
+            let empty = Dictionary::default();
+            decoder::best_with_user(geo, main.unwrap_or(&empty), user, pts)
+        })
+    }
+
+    #[cfg(test)]
+    fn test_user_dictionary(&self) -> Option<&Dictionary> {
+        self.test_user.as_ref()
+    }
+
+    #[cfg(not(test))]
+    fn test_user_dictionary(&self) -> Option<&Dictionary> {
+        None
     }
 
     /// Свайп закончен: ввести лучшее слово (с учётом Shift) и, если включено, пробел.
     fn finish_glide(&mut self, points: &[GlidePoint], fx: &mut Vec<Effect>) {
+        // Слово введено свайпом целиком: набранное по буквам до него не запоминаем.
+        self.typed.clear();
         let Some(geo) = self.glide_geometry() else {
             return;
         };
@@ -733,13 +781,20 @@ impl Keyboard {
         match kind {
             KeyKind::Char => {
                 let text = self.label_for(&self.rects[idx].key);
+                self.track_typed(&text, fx);
                 fx.push(Effect::Commit(text));
                 if self.shift == Shift::Once {
                     self.shift = Shift::Off;
                 }
             }
-            KeyKind::Space => fx.push(Effect::Commit(" ".to_string())),
-            KeyKind::Enter => fx.push(self.enter_effect()),
+            KeyKind::Space => {
+                self.end_word(fx);
+                fx.push(Effect::Commit(" ".to_string()));
+            }
+            KeyKind::Enter => {
+                self.end_word(fx);
+                fx.push(self.enter_effect());
+            }
             KeyKind::Shift => {
                 self.shift = match self.shift {
                     Shift::Off => Shift::Once,
@@ -748,6 +803,7 @@ impl Keyboard {
                 };
             }
             KeyKind::ToSymbols => {
+                self.end_word(fx);
                 self.symbols = true;
                 self.rebuild_rects();
             }
@@ -761,6 +817,41 @@ impl Keyboard {
 
     fn stop_repeat(&mut self) {
         self.repeat_pointer = None;
+    }
+
+    /// Введён символ по нажатию: буква продолжает набираемое слово, всё остальное
+    /// (знак, цифра, раскладка символов) его заканчивает.
+    fn track_typed(&mut self, text: &str, fx: &mut Vec<Effect>) {
+        if !self.symbols && !text.is_empty() && text.chars().all(|c| c.is_alphabetic()) {
+            self.typed.push_str(&text.to_lowercase());
+            if self.typed.chars().count() > MAX_LEARN_LEN {
+                self.typed.clear();
+            }
+        } else {
+            self.end_word(fx);
+        }
+    }
+
+    /// Слово, набранное по буквам, закончено: если его можно запомнить — отдаём в личный словарь.
+    fn end_word(&mut self, fx: &mut Vec<Effect>) {
+        let word = std::mem::take(&mut self.typed);
+        if !self.learning || self.ime_options & IME_FLAG_NO_PERSONALIZED_LEARNING != 0 {
+            return;
+        }
+        // «ё» в словарях заменена на «е» (одна клавиша).
+        let word: String = word.chars().map(|c| if c == 'ё' { 'е' } else { c }).collect();
+        let len = word.chars().count();
+        if !(MIN_LEARN_LEN..=MAX_LEARN_LEN).contains(&len) {
+            return;
+        }
+        // Запоминаем только то, что можно потом ввести свайпом: у каждой буквы есть клавиша.
+        let Some(geo) = self.glide_geometry() else {
+            return;
+        };
+        if geo.key_path(&word).is_none() {
+            return;
+        }
+        fx.push(Effect::LearnWord(word, self.lang.code()));
     }
 }
 
@@ -1198,6 +1289,111 @@ mod tests {
         assert!(!k.frame().trail.is_empty());
         k.touch(TouchAction::Cancel, 1, x, y, 100, &mut fx);
         assert!(k.frame().trail.is_empty());
+    }
+
+    // ------------------------------------------------------------ личный словарь
+
+    fn type_word(k: &mut Keyboard, letters: &str) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        for c in letters.chars() {
+            fx.extend(tap(k, &c.to_string()));
+        }
+        fx
+    }
+
+    fn learn(word: &str) -> Effect {
+        Effect::LearnWord(word.to_string(), Lang::En.code())
+    }
+
+    #[test]
+    fn typed_word_is_learned_on_space() {
+        let mut k = kb();
+        let fx = type_word(&mut k, "hello");
+        assert!(!fx.contains(&learn("hello")), "пока слово не закончено, не запоминаем");
+        assert!(tap(&mut k, " ").contains(&learn("hello")));
+    }
+
+    #[test]
+    fn typed_word_is_learned_on_comma_and_enter() {
+        let mut k = kb();
+        type_word(&mut k, "hello");
+        assert!(tap(&mut k, ",").contains(&learn("hello")));
+        type_word(&mut k, "world");
+        assert!(tap(&mut k, "⏎").contains(&learn("world")));
+    }
+
+    #[test]
+    fn typed_word_is_lowercased() {
+        let mut k = kb();
+        tap(&mut k, "⇧");
+        type_word(&mut k, "hello");
+        assert!(tap(&mut k, " ").contains(&learn("hello")));
+    }
+
+    #[test]
+    fn short_words_are_not_learned() {
+        let mut k = kb();
+        type_word(&mut k, "ok");
+        assert!(!tap(&mut k, " ").iter().any(|e| matches!(e, Effect::LearnWord(..))));
+    }
+
+    #[test]
+    fn backspace_edits_the_word_being_typed() {
+        let mut k = kb();
+        type_word(&mut k, "hellx");
+        tap(&mut k, "⌫");
+        type_word(&mut k, "o");
+        assert!(tap(&mut k, " ").contains(&learn("hello")));
+    }
+
+    #[test]
+    fn learning_can_be_turned_off() {
+        let mut k = kb();
+        k.set_learning(false);
+        type_word(&mut k, "hello");
+        assert!(!tap(&mut k, " ").iter().any(|e| matches!(e, Effect::LearnWord(..))));
+    }
+
+    #[test]
+    fn field_may_forbid_learning() {
+        let mut k = kb();
+        k.reset(IME_FLAG_NO_PERSONALIZED_LEARNING);
+        type_word(&mut k, "hello");
+        assert!(!tap(&mut k, " ").iter().any(|e| matches!(e, Effect::LearnWord(..))));
+    }
+
+    #[test]
+    fn glide_drops_the_half_typed_word() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        type_word(&mut k, "he");
+        glide(&mut k, &["h", "e", "l", "l", "o"]);
+        assert!(!tap(&mut k, " ").iter().any(|e| matches!(e, Effect::LearnWord(..))));
+    }
+
+    #[test]
+    fn symbols_layout_does_not_learn_digits() {
+        let mut k = kb();
+        tap(&mut k, "?123");
+        type_word(&mut k, "123");
+        assert!(!tap(&mut k, " ").iter().any(|e| matches!(e, Effect::LearnWord(..))));
+    }
+
+    #[test]
+    fn glide_prefers_user_word_between_identical_paths() {
+        let mut k = kb_with_dict(Lang::En, &[("hell", 1000), ("hel", 900)]);
+        let fx = glide(&mut k, &["h", "e", "l"]);
+        assert_eq!(only_commits(&fx), vec![commit("hell ")]);
+        k.test_user = Some(dict_of(&[("hel", 5)]));
+        let fx = glide(&mut k, &["h", "e", "l"]);
+        assert_eq!(only_commits(&fx), vec![commit("hel ")]);
+    }
+
+    #[test]
+    fn glide_uses_user_word_without_main_dictionary_word() {
+        let mut k = kb_with_dict(Lang::En, &[]);
+        k.test_user = Some(dict_of(&[("hello", 1)]));
+        let fx = glide(&mut k, &["h", "e", "l", "l", "o"]);
+        assert_eq!(only_commits(&fx), vec![commit("hello ")]);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// Версия: 1.1 (14.12)
+// Версия: 1.2 (14.12)
 //! Словари: разбор файлов `dict/<язык>.txt` и общее хранилище в процессе.
 //!
 //! Формат файла (его пишет `tools/build_dict.py`): «слово<TAB>частота» на строку, строки,
@@ -58,6 +58,40 @@ impl Dictionary {
         self.freq.contains_key(word)
     }
 
+    /// Личный словарь: слово набрано ещё раз (счётчик +1). Новое слово при заполнении
+    /// (`cap` слов) вытесняет самое редкое из старых.
+    pub fn bump(&mut self, word: &str, cap: usize) {
+        if let Some(c) = self.freq.get_mut(word) {
+            *c = c.saturating_add(1);
+            return;
+        }
+        if cap > 0 && self.freq.len() >= cap {
+            let victim = self
+                .freq
+                .iter()
+                .min_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0)))
+                .map(|(w, _)| w.clone());
+            if let Some(v) = victim {
+                self.freq.remove(&v);
+            }
+        }
+        self.freq.insert(word.to_string(), 1);
+    }
+
+    /// Текст в том же формате, что и файл словаря: «слово<TAB>число», по убыванию числа.
+    pub fn to_text(&self) -> String {
+        let mut all: Vec<(&String, &u32)> = self.freq.iter().collect();
+        all.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        let mut s = String::new();
+        for (w, c) in all {
+            s.push_str(w);
+            s.push('\t');
+            s.push_str(&c.to_string());
+            s.push('\n');
+        }
+        s
+    }
+
     /// Все слова с частотами (порядок не определён). Нужен декодеру свайпа.
     pub fn iter(&self) -> impl Iterator<Item = (&str, u32)> + '_ {
         self.freq.iter().map(|(w, f)| (w.as_str(), *f))
@@ -67,9 +101,20 @@ impl Dictionary {
 struct Store {
     ru: Option<Dictionary>,
     en: Option<Dictionary>,
+    /// Личные слова пользователя (набранные по буквам): счётчик — сколько раз набрано.
+    user_ru: Option<Dictionary>,
+    user_en: Option<Dictionary>,
 }
 
-static STORE: Mutex<Store> = Mutex::new(Store { ru: None, en: None });
+/// Сколько личных слов хранить на язык.
+pub const MAX_USER_WORDS: usize = 5000;
+
+static STORE: Mutex<Store> = Mutex::new(Store {
+    ru: None,
+    en: None,
+    user_ru: None,
+    user_en: None,
+});
 
 fn lock() -> MutexGuard<'static, Store> {
     STORE.lock().unwrap_or_else(|e| e.into_inner())
@@ -95,6 +140,63 @@ pub fn with<R>(lang: Lang, f: impl FnOnce(Option<&Dictionary>) -> R) -> R {
         Lang::En => g.en.as_ref(),
     };
     f(dict)
+}
+
+/// Выполнить `f` над основным и личным словарями языка (каждый может отсутствовать).
+pub fn with_all<R>(
+    lang: Lang,
+    f: impl FnOnce(Option<&Dictionary>, Option<&Dictionary>) -> R,
+) -> R {
+    let g = lock();
+    let (main, user) = match lang {
+        Lang::Ru => (g.ru.as_ref(), g.user_ru.as_ref()),
+        Lang::En => (g.en.as_ref(), g.user_en.as_ref()),
+    };
+    f(main, user)
+}
+
+/// Загрузить личный словарь языка из текста файла. Возвращает число слов.
+pub fn user_load(lang: Lang, text: &str) -> usize {
+    let dict = Dictionary::parse(text);
+    let n = dict.len();
+    let mut g = lock();
+    match lang {
+        Lang::Ru => g.user_ru = Some(dict),
+        Lang::En => g.user_en = Some(dict),
+    }
+    n
+}
+
+/// Текст личного словаря языка для сохранения в файл (пусто, если слов нет).
+pub fn user_text(lang: Lang) -> String {
+    let g = lock();
+    let dict = match lang {
+        Lang::Ru => g.user_ru.as_ref(),
+        Lang::En => g.user_en.as_ref(),
+    };
+    dict.map(|d| d.to_text()).unwrap_or_default()
+}
+
+/// Запомнить слово (набрано ещё раз). `true`, если личный словарь изменился.
+pub fn user_learn(lang: Lang, word: &str) -> bool {
+    if word.is_empty() {
+        return false;
+    }
+    let mut g = lock();
+    let slot = match lang {
+        Lang::Ru => &mut g.user_ru,
+        Lang::En => &mut g.user_en,
+    };
+    slot.get_or_insert_with(Dictionary::default)
+        .bump(word, MAX_USER_WORDS);
+    true
+}
+
+/// Забыть все личные слова всех языков.
+pub fn user_clear() {
+    let mut g = lock();
+    g.user_ru = None;
+    g.user_en = None;
 }
 
 fn describe(name: &str, dict: &Option<Dictionary>) -> String {
@@ -151,6 +253,42 @@ mod tests {
         assert_eq!(d.freq("а"), Some(10));
         assert_eq!(d.freq("б"), Some(5));
         assert!(Dictionary::parse("").is_empty());
+    }
+
+    #[test]
+    fn bump_counts_and_roundtrips_through_text() {
+        let mut d = Dictionary::default();
+        d.bump("мир", 10);
+        d.bump("дом", 10);
+        d.bump("мир", 10);
+        assert_eq!(d.freq("мир"), Some(2));
+        assert_eq!(d.to_text(), "мир\t2\nдом\t1\n");
+        let back = Dictionary::parse(&d.to_text());
+        assert_eq!(back.freq("мир"), Some(2));
+        assert_eq!(back.freq("дом"), Some(1));
+    }
+
+    #[test]
+    fn bump_evicts_rarest_word_when_full() {
+        let mut d = Dictionary::default();
+        d.bump("аа", 2);
+        d.bump("аа", 2);
+        d.bump("бб", 2);
+        d.bump("вв", 2);
+        assert_eq!(d.len(), 2);
+        assert!(d.contains("аа"), "частое слово остаётся");
+        assert!(d.contains("вв"), "новое слово принято");
+        assert!(!d.contains("бб"), "самое редкое вытеснено");
+    }
+
+    #[test]
+    fn user_store_learns_and_exports() {
+        // Слово без свайпового пути («qqq» — одна клавиша), чтобы не влиять на другие тесты.
+        assert!(user_learn(Lang::En, "qqq"));
+        assert!(user_learn(Lang::En, "qqq"));
+        let text = user_text(Lang::En);
+        assert!(text.contains("qqq\t2"), "{}", text);
+        assert!(!user_learn(Lang::En, ""));
     }
 
     #[test]

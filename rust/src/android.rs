@@ -1,4 +1,4 @@
-// Версия: 1.1 (14.12)
+// Версия: 1.2 (14.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use jni::errors::Result as JResult;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jfloat, jint, jlong};
+use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 
 use crate::dictionary;
@@ -79,6 +79,15 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
             Effect::LangChanged(code) => env
                 .call_method(service, "onLangChanged", "(I)V", &[JValue::Int(code)])
                 .map(|_| ()),
+            Effect::LearnWord(word, lang) => {
+                // Личный словарь живёт в Rust; Kotlin просим сохранить его в файл.
+                if dictionary::user_learn(Lang::from_code(lang), &word) {
+                    env.call_method(service, "onUserWordsChanged", "()V", &[])
+                        .map(|_| ())
+                } else {
+                    Ok(())
+                }
+            }
         };
         if result.is_err() {
             clear_exception(env);
@@ -203,6 +212,65 @@ pub extern "system" fn Java_com_swipeglide_Native_dictLoad(
                 clear_exception(&mut env);
                 0
             }
+        }
+    })
+}
+
+/// Загрузить личный словарь языка из текста файла `user_words_<язык>.txt`. Возвращает число слов.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_userDictLoad(
+    mut env: JNIEnv,
+    _class: JClass,
+    lang: jint,
+    text: JString,
+) -> jint {
+    guard(0, || {
+        let parsed: Option<String> = env.get_string(&text).ok().map(|s| s.into());
+        match parsed {
+            Some(s) => dictionary::user_load(Lang::from_code(lang), &s) as jint,
+            None => {
+                clear_exception(&mut env);
+                0
+            }
+        }
+    })
+}
+
+/// Текст личного словаря языка для сохранения в файл (пустая строка — слов нет).
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_userDictText(
+    mut env: JNIEnv,
+    _class: JClass,
+    lang: jint,
+) -> jstring {
+    guard(std::ptr::null_mut(), || {
+        let text = dictionary::user_text(Lang::from_code(lang));
+        match env.new_string(text) {
+            Ok(s) => s.into_raw(),
+            Err(_) => {
+                clear_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Забыть все личные слова (в памяти; файлы удаляет Kotlin).
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_userDictClear(_env: JNIEnv, _class: JClass) {
+    guard((), dictionary::user_clear)
+}
+
+/// Запоминать ли набранные слова в текущем поле (настройка и тип поля).
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setLearning(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.set_learning(enabled != 0);
         }
     })
 }

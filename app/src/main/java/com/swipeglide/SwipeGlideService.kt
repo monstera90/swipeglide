@@ -1,9 +1,10 @@
 package com.swipeglide
-// Версия: 2.1 (14.12)
+// Версия: 2.2 (14.12)
 
 import android.inputmethodservice.InputMethodService
 import android.graphics.Color
 import android.os.Build
+import android.text.InputType
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
@@ -22,6 +23,8 @@ class SwipeGlideService : InputMethodService() {
         // Словари читаются в фоне: набор от них пока не зависит.
         val app = applicationContext
         Thread { Dictionaries.load(app) }.start()
+        // Личные слова (то, что пользователь набирал по буквам) — из файлов в Rust.
+        UserWords.load(app)
     }
 
     override fun onCreateInputView(): View {
@@ -35,14 +38,31 @@ class SwipeGlideService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        // Галочку могли переключить на экране настроек, пока клавиатура была скрыта.
+        // Галочки могли переключить на экране настроек, пока клавиатура была скрыта.
         Native.setAutoSpace(Prefs.autoSpace(this))
+        Native.setLearning(Prefs.learnWords(this) && canLearn(info))
         // Без информации о поле Enter всегда вставляет перевод строки.
         Native.reset(info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION)
         keyboard?.refreshInset()
         keyboard?.invalidate()
         navBarDark()
         lightNavIconsOff()
+    }
+
+    // Пароли, e-mail и адреса в личный словарь не попадают (как и поля, где ввод вовсе не запоминают:
+    // для них Rust сам смотрит на флаг IME_FLAG_NO_PERSONALIZED_LEARNING).
+    private fun canLearn(info: EditorInfo?): Boolean {
+        val type = info?.inputType ?: return false
+        if ((type and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return false
+        return when (type and InputType.TYPE_MASK_VARIATION) {
+            InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_URI -> false
+            else -> true
+        }
     }
 
     // Нижняя навигационная панель того же цвета, что и клавиатура (COLOR_BG в rust/src/keyboard.rs).
@@ -87,6 +107,11 @@ class SwipeGlideService : InputMethodService() {
     /** Язык переключили свайпом по пробелу: запоминаем выбор. */
     fun onLangChanged(code: Int) {
         Prefs.setLang(this, code)
+    }
+
+    /** Запомнено новое слово: сохраняем личный словарь в файлы (вызывается из Rust). */
+    fun onUserWordsChanged() {
+        UserWords.save(applicationContext)
     }
 
     private companion object {

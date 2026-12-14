@@ -1,4 +1,4 @@
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (14.12)
 //! Декодер свайпа (glide-ввода): по траектории пальца находит слово из словаря.
 //!
 //! Подход вроде SHARK2: у каждого слова есть «идеальный путь» — ломаная через центры
@@ -6,7 +6,8 @@
 //! и сравниваются по положению (канал «место») и по форме (канал «форма», без учёта
 //! сдвига и масштаба). Кандидатов заранее отсекают по первой и последней букве (палец
 //! должен начинаться и заканчиваться рядом с ними) и по длине пути. Итоговая оценка
-//! учитывает частоту слова из словаря.
+//! учитывает частоту слова из словаря; слова личного словаря пользователя (то, что он набрал по
+//! буквам) получают дополнительный бонус.
 //!
 //! Модуль не зависит от Android и от глобального хранилища словарей: словарь приходит
 //! параметром, поэтому всё проверяется тестами `cargo test` на маленьких словарях.
@@ -178,71 +179,124 @@ fn dedup(points: &[Point]) -> Vec<Point> {
     out
 }
 
+/// Бонус личному слову (из словаря пользователя). Он сдвигает выбор между похожими путями,
+/// но не заставляет выбирать слово, чей путь явно не подходит: по силе это как если бы слово
+/// стало заметно чаще. Чем чаще слово набирали, тем больше бонус (до `USER_COUNT_CAP` раз).
+pub const USER_BOOST: f32 = 1.0;
+pub const USER_COUNT_WEIGHT: f32 = 0.3;
+pub const USER_COUNT_CAP: f32 = 30.0;
+/// Частота личного слова, которого нет в основном словаре (или она меньше): как у среднего слова.
+pub const USER_MIN_FREQ: u32 = 1000;
+
+/// То, что не зависит от слова: подготовленная траектория пальца.
+struct Query {
+    start: Point,
+    end: Point,
+    user_len: f32,
+    user_place: Vec<Point>,
+    user_shape: Vec<Point>,
+    max_end: f32,
+}
+
+/// Оценка слова (меньше — лучше) или `None`, если слово не подходит.
+/// `freq` — частота из основного словаря (0, если слова там нет),
+/// `user_count` — сколько раз пользователь набрал слово (`None` — не личное).
+fn score_word(geo: &Geometry, q: &Query, word: &str, freq: u32, user_count: Option<u32>) -> Option<f32> {
+    let unit = geo.unit();
+    // Дешёвый отсев по первой и последней букве, пока пути не построены.
+    let first = word.chars().find(|c| !is_apostrophe(*c))?;
+    let c0 = geo.center(first)?;
+    let d0 = dist(c0, q.start);
+    if d0 > q.max_end {
+        return None;
+    }
+    let last = word.chars().rev().find(|c| !is_apostrophe(*c))?;
+    let c1 = geo.center(last)?;
+    let d1 = dist(c1, q.end);
+    if d1 > q.max_end {
+        return None;
+    }
+    let ideal = geo.key_path(word)?;
+    // Слово из одной клавиши («аа») свайпом не вводится.
+    if ideal.len() < 2 {
+        return None;
+    }
+    let ideal_len = path_len(&ideal);
+    if ideal_len <= 0.0 {
+        return None;
+    }
+    let ratio = q.user_len / ideal_len;
+    if !(MIN_LENGTH_RATIO..=MAX_LENGTH_RATIO).contains(&ratio) {
+        return None;
+    }
+    let ideal_place = resample(&ideal, RESAMPLE_POINTS);
+    let place = mean_dist(&ideal_place, &q.user_place) / unit;
+    let shape = mean_dist(&normalize(&ideal_place), &q.user_shape);
+    let cost = place + SHAPE_WEIGHT * shape + END_WEIGHT * (d0 + d1) / unit;
+    let (eff_freq, user_bonus) = match user_count {
+        Some(c) => (
+            freq.max(USER_MIN_FREQ),
+            USER_BOOST + USER_COUNT_WEIGHT * (c as f32).min(USER_COUNT_CAP).ln(),
+        ),
+        None => (freq, 0.0),
+    };
+    Some(cost * cost / (2.0 * SIGMA * SIGMA) - FREQ_WEIGHT * (1.0 + eff_freq as f32).ln() - user_bonus)
+}
+
 /// До `max` лучших слов для траектории `points` (px), лучшее — первым.
 /// Пустой результат: жест слишком короткий, словарь пуст или никто не подошёл.
 pub fn decode(geo: &Geometry, dict: &Dictionary, points: &[(f32, f32)], max: usize) -> Vec<Candidate> {
+    decode_with_user(geo, dict, None, points, max)
+}
+
+/// То же, что [`decode`], но с личным словарём пользователя: его слова получают бонус,
+/// а слова, которых нет в основном словаре, тоже участвуют в выборе.
+pub fn decode_with_user<'a>(
+    geo: &Geometry,
+    dict: &'a Dictionary,
+    user: Option<&'a Dictionary>,
+    points: &[(f32, f32)],
+    max: usize,
+) -> Vec<Candidate> {
     let unit = geo.unit();
     if unit <= 0.0 || max == 0 {
         return Vec::new();
     }
-    let user = dedup(points);
-    if user.len() < 2 {
+    let user_pts = dedup(points);
+    if user_pts.len() < 2 {
         return Vec::new();
     }
-    let user_len = path_len(&user);
+    let user_len = path_len(&user_pts);
     if user_len < MIN_GLIDE_KEYS * unit {
         return Vec::new();
     }
-    let start = user[0];
-    let end = user[user.len() - 1];
-    let user_place = resample(&user, RESAMPLE_POINTS);
-    let user_shape = normalize(&user_place);
-    let max_end = END_RADIUS_KEYS * unit;
+    let user_place = resample(&user_pts, RESAMPLE_POINTS);
+    let q = Query {
+        start: user_pts[0],
+        end: user_pts[user_pts.len() - 1],
+        user_len,
+        user_shape: normalize(&user_place),
+        user_place,
+        max_end: END_RADIUS_KEYS * unit,
+    };
 
     let mut found: Vec<(f32, &str)> = Vec::new();
     for (word, freq) in dict.iter() {
-        // Дешёвый отсев по первой и последней букве, пока пути не построены.
-        let Some(first) = word.chars().find(|c| !is_apostrophe(*c)) else {
-            continue;
-        };
-        let Some(c0) = geo.center(first) else {
-            continue;
-        };
-        let d0 = dist(c0, start);
-        if d0 > max_end {
-            continue;
+        let user_count = user.and_then(|u| u.freq(word));
+        if let Some(score) = score_word(geo, &q, word, freq, user_count) {
+            found.push((score, word));
         }
-        let Some(last) = word.chars().rev().find(|c| !is_apostrophe(*c)) else {
-            continue;
-        };
-        let Some(c1) = geo.center(last) else {
-            continue;
-        };
-        let d1 = dist(c1, end);
-        if d1 > max_end {
-            continue;
+    }
+    if let Some(u) = user {
+        // Личные слова, которых нет в основном словаре.
+        for (word, count) in u.iter() {
+            if dict.contains(word) {
+                continue;
+            }
+            if let Some(score) = score_word(geo, &q, word, 0, Some(count)) {
+                found.push((score, word));
+            }
         }
-        let Some(ideal) = geo.key_path(word) else {
-            continue;
-        };
-        // Слово из одной клавиши («аа») свайпом не вводится.
-        if ideal.len() < 2 {
-            continue;
-        }
-        let ideal_len = path_len(&ideal);
-        if ideal_len <= 0.0 {
-            continue;
-        }
-        let ratio = user_len / ideal_len;
-        if !(MIN_LENGTH_RATIO..=MAX_LENGTH_RATIO).contains(&ratio) {
-            continue;
-        }
-        let ideal_place = resample(&ideal, RESAMPLE_POINTS);
-        let place = mean_dist(&ideal_place, &user_place) / unit;
-        let shape = mean_dist(&normalize(&ideal_place), &user_shape);
-        let cost = place + SHAPE_WEIGHT * shape + END_WEIGHT * (d0 + d1) / unit;
-        let score = cost * cost / (2.0 * SIGMA * SIGMA) - FREQ_WEIGHT * (1.0 + freq as f32).ln();
-        found.push((score, word));
     }
     found.sort_by(|a, b| {
         a.0.partial_cmp(&b.0)
@@ -261,7 +315,20 @@ pub fn decode(geo: &Geometry, dict: &Dictionary, points: &[(f32, f32)], max: usi
 
 /// Лучшее слово для траектории или `None`.
 pub fn best(geo: &Geometry, dict: &Dictionary, points: &[(f32, f32)]) -> Option<String> {
-    decode(geo, dict, points, 1).into_iter().next().map(|c| c.word)
+    best_with_user(geo, dict, None, points)
+}
+
+/// Лучшее слово с учётом личного словаря или `None`.
+pub fn best_with_user<'a>(
+    geo: &Geometry,
+    dict: &'a Dictionary,
+    user: Option<&'a Dictionary>,
+    points: &[(f32, f32)],
+) -> Option<String> {
+    decode_with_user(geo, dict, user, points, 1)
+        .into_iter()
+        .next()
+        .map(|c| c.word)
 }
 
 #[cfg(test)]
@@ -407,6 +474,60 @@ mod tests {
     }
 
     // ------------------------------------------------------------ декодирование
+
+    // ------------------------------------------------------------ личный словарь
+
+    #[test]
+    fn user_word_wins_between_identical_paths() {
+        // «hell» и «hel» рисуют один и тот же путь: без личного словаря решает частота.
+        let geo = geometry(Lang::En);
+        let dict = dict_of(&[("hell", 1000), ("hel", 900)]);
+        let path = exact(&geo, "hel");
+        assert_eq!(best(&geo, &dict, &path).as_deref(), Some("hell"));
+        let user = dict_of(&[("hel", 5)]);
+        assert_eq!(
+            best_with_user(&geo, &dict, Some(&user), &path).as_deref(),
+            Some("hel")
+        );
+    }
+
+    #[test]
+    fn user_word_missing_from_main_dictionary_is_found() {
+        let geo = geometry(Lang::Ru);
+        let dict = dict_of(&[("привет", 3000), ("мир", 2000)]);
+        let path = exact(&geo, "клавиатура");
+        assert_ne!(best(&geo, &dict, &path).as_deref(), Some("клавиатура"));
+        let user = dict_of(&[("клавиатура", 1)]);
+        assert_eq!(
+            best_with_user(&geo, &dict, Some(&user), &path).as_deref(),
+            Some("клавиатура")
+        );
+    }
+
+    #[test]
+    fn user_word_does_not_beat_a_clearly_different_path() {
+        let geo = geometry(Lang::En);
+        let dict = dict_of(&[("hello", 1000)]);
+        let user = dict_of(&[("world", 30)]);
+        let path = exact(&geo, "hello");
+        assert_eq!(
+            best_with_user(&geo, &dict, Some(&user), &path).as_deref(),
+            Some("hello")
+        );
+    }
+
+    #[test]
+    fn more_typed_word_gets_bigger_bonus() {
+        let geo = geometry(Lang::En);
+        let dict = dict_of(&[("hell", 1000), ("hel", 1000)]);
+        let path = exact(&geo, "hel");
+        let once = dict_of(&[("hel", 1)]);
+        let often = dict_of(&[("hel", 20)]);
+        let a = decode_with_user(&geo, &dict, Some(&once), &path, 2);
+        let b = decode_with_user(&geo, &dict, Some(&often), &path, 2);
+        let score = |list: &[Candidate], w: &str| list.iter().find(|c| c.word == w).map(|c| c.score).unwrap();
+        assert!(score(&b, "hel") < score(&a, "hel"));
+    }
 
     #[test]
     fn exact_paths_decode_to_their_words_ru() {

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.1 (14.12)
+// Версия: 1.2 (14.12)
 
 import android.graphics.Canvas
 
@@ -27,6 +27,18 @@ object Native {
 
     /** Словарь языка из текста файла dict/<язык>.txt. Возвращает число слов (0 — ошибка). */
     @JvmStatic external fun dictLoad(lang: Int, text: String): Int
+
+    /** Личный словарь языка из текста файла user_words_<язык>.txt. Возвращает число слов. */
+    @JvmStatic external fun userDictLoad(lang: Int, text: String): Int
+
+    /** Текст личного словаря языка для сохранения в файл (пустая строка — слов нет). */
+    @JvmStatic external fun userDictText(lang: Int): String?
+
+    /** Забыть все личные слова в памяти. */
+    @JvmStatic external fun userDictClear()
+
+    /** Запоминать ли набранные слова в текущем поле. */
+    @JvmStatic external fun setLearning(enabled: Boolean)
     @JvmStatic external fun draw(canvas: Canvas)
 
     /** action: 0 down, 1 up, 2 move, 3 cancel. Результат: бит 0 — перерисовать, бит 1 — запустить таймер. */
