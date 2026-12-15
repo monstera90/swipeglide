@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.1 (15.12)
+// Версия: 3.2 (15.12)
 
 import android.content.Intent
 import android.content.SharedPreferences
@@ -14,15 +14,21 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
+import android.widget.Toast
 
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
- * [onFloatingChanged], [onFloatMoved], [openSettings], [onColorChanged] и [onScaleChanged].
+ * [onFloatingChanged], [onFloatMoved], [openSettings], [checkForUpdate], [onColorChanged] и [onScaleChanged].
  */
 class SwipeGlideService : InputMethodService() {
 
     private var keyboard: KeyboardView? = null
+
+    // Проверка обновлений по кнопке в меню: итог каждого шага показывается всплывающим сообщением.
+    private val updater by lazy {
+        Updater(this) { text -> if (text.isNotEmpty()) Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+    }
 
     // Когда в последний раз переключили плавающий режим кнопкой в меню (uptime, мс).
     private var floatSwitchedAt = -MODE_SWITCH_GRACE_MS
@@ -243,6 +249,11 @@ class SwipeGlideService : InputMethodService() {
     fun openSettings() {
         val intent = Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(intent) }
+    }
+
+    /** Кнопка «Проверить обновления» в меню клавиатуры: ищем новую сборку на GitHub и ставим её. */
+    fun checkForUpdate() {
+        updater.check(manual = true)
     }
 
     /** Цвет выбран на палитре в меню клавиатуры (ARGB, 0 — стандартный): запоминаем выбор. */

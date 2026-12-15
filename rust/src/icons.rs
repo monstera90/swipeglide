@@ -27,6 +27,14 @@ fn sd_rrect(x: f32, y: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
     qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
 }
 
+/// Расстояние до отрезка (`ax`, `ay`)–(`bx`, `by`).
+fn sd_segment(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (px, py) = (x - ax, y - ay);
+    let (dx, dy) = (bx - ax, by - ay);
+    let h = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (px - dx * h).hypot(py - dy * h)
+}
+
 /// Смесь двух непрозрачных цветов: `t` = 0 — `a`, 1 — `b`.
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     let t = t.clamp(0.0, 1.0);
@@ -187,6 +195,33 @@ pub fn float_toggle(size: usize, floating: bool, ink: u32) -> Vec<i32> {
     canvas.into_pixels()
 }
 
+/// Кнопка «Проверить обновления»: стрелка вниз над лотком (значок загрузки) цветом `ink`.
+pub fn update(size: usize, ink: u32) -> Vec<i32> {
+    let s = size as f32;
+    let mut canvas = Canvas::new(size);
+    let half = 0.04 * s;
+    // Отрезки в долях размера: стебель, наконечник стрелки и лоток из трёх звеньев.
+    let segments = [
+        (0.50f32, 0.16f32, 0.50f32, 0.60f32),
+        (0.50, 0.64, 0.30, 0.44),
+        (0.50, 0.64, 0.70, 0.44),
+        (0.22, 0.70, 0.22, 0.84),
+        (0.22, 0.84, 0.78, 0.84),
+        (0.78, 0.84, 0.78, 0.70),
+    ];
+    canvas.fill(
+        |x, y| {
+            segments
+                .iter()
+                .map(|&(ax, ay, bx, by)| sd_segment(x, y, ax * s, ay * s, bx * s, by * s))
+                .fold(f32::MAX, f32::min)
+                - half
+        },
+        |_, _| ink,
+    );
+    canvas.into_pixels()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +248,17 @@ mod tests {
         // Тело шестерёнки между отверстием и зубцами непрозрачно.
         let body = px[(n / 2) * n + n / 2 + (0.25 * n as f32) as usize];
         assert_eq!(alpha(body), 255);
+    }
+
+    #[test]
+    fn update_icon_draws_with_ink_and_leaves_corners_empty() {
+        let n = 64;
+        let px = update(n, INK);
+        assert_eq!(px.len(), n * n);
+        assert_eq!(alpha(px[0]), 0);
+        // Стебель стрелки по центру сверху непрозрачен.
+        assert_eq!(alpha(px[(0.30 * n as f32) as usize * n + n / 2]), 255);
+        assert!(px.iter().any(|p| alpha(*p) == 255));
     }
 
     #[test]

@@ -1,12 +1,13 @@
 package com.swipeglide
 
-import android.app.Activity
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
-import android.widget.TextView
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -16,15 +17,20 @@ import java.net.URL
  * .github/workflows/android.yml), сравнивает номер сборки с установленным и, если релиз новее,
  * скачивает APK прямо в сессию системного установщика. Подпись у всех сборок одна (общий keystore),
  * поэтому система ставит новую версию поверх старой; последнее слово — за подтверждением пользователя.
+ * Работает и из экрана настроек (тихая проверка), и из сервиса клавиатуры (кнопка в меню): итог
+ * проверки уходит в [report], который вызывается в главном потоке.
  */
-class Updater(private val activity: Activity) {
+class Updater(context: Context, private val report: (String) -> Unit) {
+
+    private val ctx: Context = context.applicationContext
+    private val main = Handler(Looper.getMainLooper())
 
     private class Release(val code: Int, val name: String, val apkUrl: String)
 
     @Volatile
     private var busy = false
 
-    /** manual = true: нажата кнопка (показываем всё, ведём в настройки разрешения); false: тихая проверка при открытии. */
+    /** manual = true: нажата кнопка в меню клавиатуры (показываем всё, ведём в настройки разрешения); false: тихая проверка при открытии настроек. */
     fun check(manual: Boolean) {
         if (busy) return
         if (BuildConfig.GITHUB_REPO.isEmpty()) {
@@ -52,7 +58,7 @@ class Updater(private val activity: Activity) {
         }
         if (!canInstall()) {
             status("Доступна ${rel.name}. Разрешите этому приложению установку и нажмите «Проверить обновления» ещё раз.")
-            if (manual) activity.runOnUiThread { openInstallPermission() }
+            if (manual) main.post { openInstallPermission() }
             return
         }
         status("Скачиваю ${rel.name}…")
@@ -86,7 +92,6 @@ class Updater(private val activity: Activity) {
     }
 
     private fun install(rel: Release) {
-        val ctx = activity.applicationContext
         val installer = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(ctx.packageName)
@@ -120,15 +125,15 @@ class Updater(private val activity: Activity) {
     }
 
     private fun canInstall(): Boolean =
-        Build.VERSION.SDK_INT < 26 || activity.packageManager.canRequestPackageInstalls()
+        Build.VERSION.SDK_INT < 26 || ctx.packageManager.canRequestPackageInstalls()
 
     private fun openInstallPermission() {
         // Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
         val intent = Intent(
             "android.settings.MANAGE_UNKNOWN_APP_SOURCES",
-            Uri.parse("package:${activity.packageName}"),
-        )
-        activity.startActivity(intent)
+            Uri.parse("package:${ctx.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
     }
 
     private fun open(url: String): HttpURLConnection {
@@ -140,13 +145,6 @@ class Updater(private val activity: Activity) {
     }
 
     private fun status(text: String) {
-        activity.runOnUiThread {
-            activity.findViewById<TextView>(STATUS_ID)?.text = text
-        }
-    }
-
-    private companion object {
-        /** Совпадает с ID_UPDATE_STATUS в rust/src/settings.rs. */
-        const val STATUS_ID = 1004
+        main.post { report(text) }
     }
 }

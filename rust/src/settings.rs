@@ -1,4 +1,4 @@
-// Версия: 1.5 (15.12)
+// Версия: 1.6 (15.12)
 //! Экран-помощник: включить клавиатуру, выбрать её и проверить набор.
 //! Интерфейс собирается из Rust через JNI; Activity-оболочка на Kotlin
 //! реализует View.OnClickListener и передаёт нажатия сюда.
@@ -11,8 +11,8 @@ use crate::dictionary;
 
 const ID_ENABLE: i32 = 1001;
 const ID_CHOOSE: i32 = 1002;
-const ID_UPDATE: i32 = 1003;
-/// TextView со статусом обновления: Kotlin (Updater) находит его по этому id.
+// Id 1003 раньше занимала кнопка «Проверить обновления»: теперь она в меню самой клавиатуры.
+/// TextView со статусом обновления (тихая проверка при открытии экрана): Kotlin находит его по этому id.
 const ID_UPDATE_STATUS: i32 = 1004;
 /// Галочка «Ставить пробел автоматически». Состояние читает и сохраняет Kotlin
 /// (SettingsActivity + Prefs): в Rust галочка только создаётся.
@@ -149,7 +149,6 @@ pub fn build(env: &mut JNIEnv, activity: &JObject) -> JResult<()> {
 
     add_button(env, &column, activity, ID_ENABLE, "1. Включить клавиатуру")?;
     add_button(env, &column, activity, ID_CHOOSE, "2. Выбрать SwipeGlide")?;
-    add_button(env, &column, activity, ID_UPDATE, "Проверить обновления")?;
 
     add_checkbox(
         env,
@@ -250,10 +249,6 @@ pub fn click(env: &mut JNIEnv, activity: &JObject, id: i32) -> JResult<()> {
                 )?
                 .l()?;
             env.call_method(&imm, "showInputMethodPicker", "()V", &[])?;
-        }
-        ID_UPDATE => {
-            // Вся работа с сетью и установщиком — в Kotlin (Updater.kt): нужны Android API.
-            env.call_method(activity, "checkForUpdate", "()V", &[])?;
         }
         ID_CLEAR_WORDS => {
             // Файлы личного словаря удаляет Kotlin (UserWords).

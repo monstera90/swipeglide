@@ -1,16 +1,20 @@
 package com.swipeglide
-// Версия: 1.5 (15.12)
+// Версия: 1.6 (15.12)
 
 import android.app.Activity
 import android.os.Bundle
 import android.view.View
 import android.widget.CheckBox
+import android.widget.TextView
 import android.widget.Toast
 
 /** Экран-помощник: интерфейс строится в Rust (rust/src/settings.rs), здесь только оболочка. */
 class SettingsActivity : Activity(), View.OnClickListener {
 
-    private val updater by lazy { Updater(this) }
+    // Итог проверки показывается в строке статуса, которую создаёт Rust.
+    private val updater by lazy {
+        Updater(this) { text -> findViewById<TextView>(ID_UPDATE_STATUS)?.text = text }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -22,12 +26,8 @@ class SettingsActivity : Activity(), View.OnClickListener {
         findViewById<CheckBox>(ID_LEARN_WORDS)?.isChecked = Prefs.learnWords(this)
         findViewById<CheckBox>(ID_SHOW_ICON)?.isChecked = Prefs.showIcon(this)
         // При каждом открытии экрана тихо проверяем, нет ли новой сборки на GitHub.
+        // Проверка вручную — кнопка в меню самой клавиатуры (SwipeGlideService.checkForUpdate).
         updater.check(manual = false)
-    }
-
-    /** Вызывается из Rust по кнопке «Проверить обновления». */
-    fun checkForUpdate() {
-        updater.check(manual = true)
     }
 
     /** Вызывается из Rust по кнопке «Очистить мои слова». */
@@ -66,6 +66,9 @@ class SettingsActivity : Activity(), View.OnClickListener {
 
         /** Совпадает с ID_LEARN_WORDS в rust/src/settings.rs. */
         const val ID_LEARN_WORDS = 1006
+
+        /** Совпадает с ID_UPDATE_STATUS в rust/src/settings.rs. */
+        const val ID_UPDATE_STATUS = 1004
 
         /** Совпадает с ID_SHOW_ICON в rust/src/settings.rs. */
         const val ID_SHOW_ICON = 1010
