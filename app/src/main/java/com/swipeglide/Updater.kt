@@ -53,7 +53,8 @@ class Updater(context: Context, private val report: (String) -> Unit) {
     private fun run(manual: Boolean) {
         val rel = latest()
         if (rel.code <= BuildConfig.VERSION_CODE) {
-            status("Установлена последняя версия ${BuildConfig.VERSION_NAME}.")
+            // В меню клавиатуры (manual) это короткий тост сверху; на экране настроек — строка статуса с версией.
+            status(if (manual) "Обновлений нет" else "Установлена последняя версия ${BuildConfig.VERSION_NAME}.")
             return
         }
         if (!canInstall()) {

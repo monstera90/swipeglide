@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.5 (15.12)
+// Версия: 3.6 (15.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -21,7 +21,6 @@ import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
-import android.widget.Toast
 
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
@@ -39,9 +38,14 @@ class SwipeGlideService : InputMethodService() {
 
     private var keyboard: KeyboardView? = null
 
+    // Все всплывающие сообщения клавиатуры — плашка вверху экрана, которую рисуем сами (см. TopToast).
+    private val topToast by lazy { TopToast(this) }
+
+    private fun showToast(text: String, long: Boolean = true) = topToast.show(keyboard, text, long)
+
     // Проверка обновлений по кнопке в меню: итог каждого шага показывается всплывающим сообщением.
     private val updater by lazy {
-        Updater(this) { text -> if (text.isNotEmpty()) Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+        Updater(this) { text -> showToast(text) }
     }
 
     /** Буфер обмена клавиатуры: последние 10 записей (текст и картинки). */
@@ -85,7 +89,13 @@ class SwipeGlideService : InputMethodService() {
         runCatching { clipManager?.addPrimaryClipChangedListener(clipListener) }
     }
 
+    override fun onWindowHidden() {
+        topToast.dismiss()
+        super.onWindowHidden()
+    }
+
     override fun onDestroy() {
+        topToast.dismiss()
         runCatching { clipManager?.removePrimaryClipChangedListener(clipListener) }
         Prefs.unlisten(this, prefsListener)
         super.onDestroy()
@@ -393,11 +403,7 @@ class SwipeGlideService : InputMethodService() {
     /** Кнопка «＋» в панели шаблонов: открываем редактор нового шаблона. */
     fun onTemplateAdd() {
         if (templates.size() >= TemplateStore.MAX) {
-            Toast.makeText(
-                this,
-                "Уже ${TemplateStore.MAX} шаблонов. Удалите ненужный: удержите его карточку.",
-                Toast.LENGTH_LONG,
-            ).show()
+            showToast("Уже ${TemplateStore.MAX} шаблонов. Удалите ненужный: удержите его карточку.")
             return
         }
         openTemplateEditor(-1)
@@ -417,7 +423,7 @@ class SwipeGlideService : InputMethodService() {
     private fun pasteImage(entry: ClipEntry) {
         val name = entry.file ?: return
         if (!clipboard.fileOf(entry).isFile) {
-            Toast.makeText(this, "Файл картинки не найден.", Toast.LENGTH_SHORT).show()
+            showToast("Файл картинки не найден.", long = false)
             return
         }
         val uri = ClipboardProvider.uriFor(name)
@@ -432,11 +438,7 @@ class SwipeGlideService : InputMethodService() {
         }
         runCatching {
             clipManager?.setPrimaryClip(ClipData.newUri(contentResolver, "image", uri))
-            Toast.makeText(
-                this,
-                "Это поле не принимает картинки. Она лежит в буфере — вставьте через меню поля.",
-                Toast.LENGTH_LONG,
-            ).show()
+            showToast("Это поле не принимает картинки. Она лежит в буфере — вставьте через меню поля.")
         }
     }
 
