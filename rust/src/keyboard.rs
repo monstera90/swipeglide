@@ -1,4 +1,4 @@
-// Версия: 2.2 (15.12)
+// Версия: 2.3 (15.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -35,6 +35,15 @@
 //! панели через `panel_bound` и отдаёт их системе областью касаний. Положение хранится долями
 //! свободного места (`float_fx`, `float_fy`: 0…1000 — слева направо, сверху вниз) и после
 //! перетаскивания уходит наружу эффектом `Effect::FloatMoved`.
+//!
+//! Высота клавиатуры: в меню (не в плавающем режиме) есть квадратная кнопка «↕». Она закрывает меню
+//! и включает режим изменения размера (`resizing`): над клавиатурой появляется «хвостик» (`tail_rect`,
+//! `Frame::tail`) — вкладка с ручкой, за которую клавиатуру тянут вверх (выше) или вниз (ниже). Высота
+//! рядов умножается на `scale` (`SCALE_MIN`…`SCALE_MAX`, а вверх ещё и не больше половины экрана);
+//! палец считается в координатах экрана (`set_screen_offset`), потому что окно клавиатуры при этом
+//! растёт и координаты внутри него съезжают. Отпустили палец — `Effect::ScaleChanged` (тысячные доли)
+//! сохраняется в настройках. Короткое касание хвостика (без перетаскивания) убирает его; сброс при
+//! новом поле ввода тоже. Размер действует и на плавающую панель.
 
 use crate::color;
 use crate::decoder;
@@ -73,6 +82,17 @@ pub const FLOAT_HANDLE_DP: f32 = 24.0;
 pub const FLOAT_AREA_FRACTION: f32 = 0.7;
 /// Зазор между нижним краем панели и краем окна (dp).
 pub const FLOAT_BOTTOM_GAP_DP: f32 = 6.0;
+/// Высота клавиатуры: множитель высоты рядов (1.0 — стандартная).
+pub const SCALE_MIN: f32 = 0.7;
+pub const SCALE_MAX: f32 = 1.6;
+/// Увеличивать клавиатуру можно до этой доли высоты экрана (но не меньше стандартной высоты).
+pub const SCALE_SCREEN_FRACTION: f32 = 0.5;
+/// «Хвостик» изменения размера над клавиатурой: высота и ширина вкладки (dp) и запас касания по бокам.
+pub const TAIL_DP: f32 = 28.0;
+pub const TAIL_WIDTH_DP: f32 = 120.0;
+pub const TAIL_SLOP_DP: f32 = 16.0;
+/// Сдвиг пальца по хвостику (dp), с которого это уже перетаскивание, а не касание.
+pub const RESIZE_SLOP_DP: f32 = 4.0;
 /// Слова короче или длиннее не запоминаются в личный словарь (буквы).
 pub const MIN_LEARN_LEN: usize = 3;
 pub const MAX_LEARN_LEN: usize = 30;
@@ -186,6 +206,8 @@ pub enum Effect {
     OpenSettings,
     /// Цвет выбран на палитре в меню (ARGB, 0 — стандартный): Android сохраняет выбор.
     ColorChanged(u32),
+    /// Высоту клавиатуры изменили хвостиком (тысячные доли, 1000 — стандартная): Android сохраняет выбор.
+    ScaleChanged(i32),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -238,6 +260,11 @@ pub struct Frame {
     pub handle_color: u32,
     /// Палитра выбора цвета (открыта из меню); `None` — не показывается.
     pub picker: Option<PickerFrame>,
+    /// Где начинается фон клавиатуры без плавающего режима (над ним — прозрачная полоса под хвостик).
+    pub body_top: f32,
+    /// «Хвостик» изменения размера (вкладка над клавиатурой, того же цвета, что фон; нижний край
+    /// заходит под фон); `None` — не показывается.
+    pub tail: Option<Rect>,
 }
 
 /// Перетаскивание панели: палец `id` держит ручку, `dx`/`dy` — смещение пальца от левого верхнего угла.
@@ -245,6 +272,15 @@ struct Drag {
     id: i32,
     dx: f32,
     dy: f32,
+}
+
+/// Изменение высоты хвостиком: палец `id` держит вкладку. `start_y` — положение пальца на экране
+/// при касании, `start_scale` — высота тогда же, `moved` — палец уже сдвинулся (это не касание).
+struct ResizeDrag {
+    id: i32,
+    start_y: f32,
+    start_scale: f32,
+    moved: bool,
 }
 
 struct KeyRect {
@@ -279,6 +315,14 @@ pub struct Keyboard {
     screen_h: f32,
     /// Перетаскивание панели в процессе.
     drag: Option<Drag>,
+    /// Высота рядов относительно стандартной (1.0). Действует и в плавающем режиме.
+    scale: f32,
+    /// Включён режим изменения размера: над клавиатурой стоит хвостик.
+    resizing: bool,
+    /// Перетаскивание хвостика в процессе.
+    resize_drag: Option<ResizeDrag>,
+    /// Где окно клавиатуры на экране по вертикали (px): положение пальца на экране = y + это значение.
+    screen_dy: f32,
     lang: Lang,
     shift: Shift,
     ime_options: i32,
@@ -335,6 +379,10 @@ impl Keyboard {
             float_fy: 1.0,
             screen_h: 0.0,
             drag: None,
+            scale: 1.0,
+            resizing: false,
+            resize_drag: None,
+            screen_dy: 0.0,
             lang: Lang::Ru,
             shift: Shift::Off,
             ime_options: IME_FLAG_NO_ENTER_ACTION,
@@ -393,6 +441,9 @@ impl Keyboard {
         }
         self.floating = on;
         self.drag = None;
+        // В плавающем режиме хвостика нет.
+        self.resizing = false;
+        self.resize_drag = None;
         self.rebuild_rects();
         true
     }
@@ -418,7 +469,104 @@ impl Keyboard {
             return false;
         }
         self.screen_h = v;
-        self.floating
+        // От высоты экрана зависит и предел роста клавиатуры.
+        let scaled = (self.scale - 1.0).abs() > 1e-4;
+        if scaled {
+            self.rebuild_rects();
+        }
+        self.floating || scaled
+    }
+
+    /// Сохранённая высота клавиатуры (тысячные доли, 1000 — стандартная). `true` — высота изменилась.
+    pub fn set_scale(&mut self, permille: i32) -> bool {
+        let v = (permille as f32 / 1000.0).clamp(SCALE_MIN, SCALE_MAX);
+        if (v - self.scale).abs() < 1e-4 {
+            return false;
+        }
+        self.scale = v;
+        self.rebuild_rects();
+        true
+    }
+
+    /// Текущая высота клавиатуры в тысячных долях (с учётом предела по высоте экрана).
+    pub fn scale_permille(&self) -> i32 {
+        (self.scale_eff() * 1000.0).round() as i32
+    }
+
+    /// Где окно клавиатуры на экране по вертикали (`rawY − y` последнего касания), px.
+    pub fn set_screen_offset(&mut self, dy: f32) {
+        self.screen_dy = dy;
+    }
+
+    /// Включён ли режим изменения размера (хвостик над клавиатурой).
+    pub fn resizing(&self) -> bool {
+        self.resizing
+    }
+
+    /// Наибольшая высота: не больше `SCALE_MAX` и половины экрана, но стандартную высоту это не уменьшает.
+    fn scale_max(&self) -> f32 {
+        if self.screen_h <= 0.0 {
+            return SCALE_MAX;
+        }
+        let rows = self.letters.len().max(1) as f32;
+        let fit = (self.screen_h * SCALE_SCREEN_FRACTION - self.v_pad() * 2.0)
+            / (self.base_row_height() * rows);
+        fit.min(SCALE_MAX).max(1.0)
+    }
+
+    /// Высота рядов, которая действует сейчас.
+    fn scale_eff(&self) -> f32 {
+        self.scale.clamp(SCALE_MIN, self.scale_max())
+    }
+
+    /// Место над клавиатурой под хвостик (px); 0 — хвостика нет.
+    fn tail_space(&self) -> f32 {
+        if self.resizing && !self.floating {
+            TAIL_DP * self.density
+        } else {
+            0.0
+        }
+    }
+
+    /// Вкладка хвостика (видимая часть) в координатах view.
+    fn tail_rect(&self) -> Option<Rect> {
+        if self.tail_space() <= 0.0 || self.width <= 0.0 {
+            return None;
+        }
+        let w = (TAIL_WIDTH_DP * self.density).min(self.width);
+        let left = (self.width - w) / 2.0;
+        Some(Rect {
+            left,
+            top: 0.0,
+            right: left + w,
+            bottom: self.tail_space(),
+        })
+    }
+
+    /// Область касания хвостика: вкладка и запас по бокам.
+    fn tail_hit(&self) -> Option<Rect> {
+        let t = self.tail_rect()?;
+        let slop = TAIL_SLOP_DP * self.density;
+        Some(Rect {
+            left: (t.left - slop).max(0.0),
+            top: t.top,
+            right: (t.right + slop).min(self.width),
+            bottom: t.bottom,
+        })
+    }
+
+    /// Граница области касания хвостика для Kotlin (0 — left, 1 — top, 2 — right, 3 — bottom), px;
+    /// −1 — хвостика нет.
+    pub fn tail_bound(&self, side: i32) -> i32 {
+        match self.tail_hit() {
+            Some(r) => match side {
+                0 => r.left.floor() as i32,
+                1 => r.top.floor() as i32,
+                2 => r.right.ceil() as i32,
+                _ => r.bottom.ceil() as i32,
+            },
+            None => -1,
+        }
     }
 
     fn float_handle_h(&self) -> f32 {
@@ -488,7 +636,7 @@ impl Keyboard {
     fn board(&self) -> (f32, f32, f32) {
         match self.panel_rect() {
             Some(p) => (p.left, p.top + self.float_handle_h(), p.right - p.left),
-            None => (0.0, 0.0, self.width),
+            None => (0.0, self.tail_space(), self.width),
         }
     }
 
@@ -545,8 +693,12 @@ impl Keyboard {
         true
     }
 
-    fn row_height(&self) -> f32 {
+    /// Высота ряда при стандартном размере.
+    fn base_row_height(&self) -> f32 {
         52.0 * self.density
+    }
+    fn row_height(&self) -> f32 {
+        self.base_row_height() * self.scale_eff()
     }
     fn gap(&self) -> f32 {
         3.0 * self.density
@@ -565,8 +717,10 @@ impl Keyboard {
             let need = self.float_total_h() + self.float_bottom_reserve() + 16.0 * self.density;
             return need.max(self.screen_h * FLOAT_AREA_FRACTION) as i32;
         }
-        (self.row_height() * self.letters.len() as f32 + self.v_pad() * 2.0 + self.bottom_inset)
-            as i32
+        (self.row_height() * self.letters.len() as f32
+            + self.v_pad() * 2.0
+            + self.bottom_inset
+            + self.tail_space()) as i32
     }
 
     /// Высота системной навигационной панели. `true`, если значение изменилось.
@@ -600,6 +754,8 @@ impl Keyboard {
         self.swiped = None;
         self.drag = None;
         self.picker_drag = None;
+        self.resizing = false;
+        self.resize_drag = None;
         self.symbols = false;
         self.menu = false;
         self.palette = false;
@@ -673,6 +829,14 @@ impl Keyboard {
             out.push(self.menu_square(0, "", KeyKind::FloatToggle));
             out.push(self.menu_square(1, "⚙", KeyKind::SettingsOpen));
             out.push(self.menu_square(2, "🎨", KeyKind::ColorOpen));
+            // Размер клавиатуры: в нижнем ряду правее «←». В плавающем режиме кнопки нет:
+            // там размер меняют в обычном режиме (он действует и на панель).
+            if !self.floating {
+                let (ox, _, kw) = self.board();
+                let left = ox + kw / 10.0 * MENU_BUTTON_UNITS + 12.0 * self.density;
+                let row = self.letters.len().saturating_sub(1);
+                out.push(self.menu_square_at(row, "↕", KeyKind::ResizeOpen, left));
+            }
         }
         // Нижний ряд: «←» той же ширины, что «ABC» / «?123» (вес 1.5 из 10).
         out.push(self.bottom_key("←", KeyKind::MenuBack, 0.0, MENU_BUTTON_UNITS));
@@ -681,11 +845,16 @@ impl Keyboard {
 
     /// Квадратная кнопка меню в ряду `row`: сторона равна высоте ряда без зазора.
     fn menu_square(&self, row: usize, label: &str, kind: KeyKind) -> KeyRect {
-        let (ox, oy, _) = self.board();
+        let (ox, _, _) = self.board();
+        self.menu_square_at(row, label, kind, ox + 12.0 * self.density)
+    }
+
+    /// Квадратная кнопка меню в ряду `row` с левым краем `left`.
+    fn menu_square_at(&self, row: usize, label: &str, kind: KeyKind, left: f32) -> KeyRect {
+        let (_, oy, _) = self.board();
         let rh = self.row_height();
         let gap = self.gap();
         let side = rh - gap;
-        let left = ox + 12.0 * self.density;
         let top = oy + self.v_pad() + row as f32 * rh + (rh - side) / 2.0;
         KeyRect {
             key: Key::new(label, kind, 1.0),
@@ -778,6 +947,7 @@ impl Keyboard {
                 KeyKind::FloatToggle => "Плавающий режим",
                 KeyKind::SettingsOpen => "Настройки клавиатуры",
                 KeyKind::ColorOpen => "Цвет клавиатуры",
+                KeyKind::ResizeOpen => "Размер клавиатуры",
                 _ => continue,
             };
             let left = kr.rect.right + gap * 2.0;
@@ -886,6 +1056,7 @@ impl Keyboard {
                         | KeyKind::FloatToggle
                         | KeyKind::SettingsOpen
                         | KeyKind::ColorOpen
+                        | KeyKind::ResizeOpen
                 ) {
                     palette.key
                 } else {
@@ -909,7 +1080,9 @@ impl Keyboard {
             Some(g) if g.active => g.points.iter().map(|p| (p.x, p.y)).collect(),
             _ => Vec::new(),
         };
-        let handle = self.handle_rect().map(|h| {
+        // Ручка плавающей панели или, при изменении размера, вкладка хвостика.
+        let grip = self.handle_rect().or_else(|| self.tail_rect());
+        let handle = grip.map(|h| {
             // «Таблетка» по центру ручки: 36 × 4 dp.
             let (w, t) = (36.0 * self.density, 4.0 * self.density);
             Rect {
@@ -948,6 +1121,11 @@ impl Keyboard {
                     pixels: self.picker.pixels(w, h),
                 }
             }),
+            body_top: self.tail_space(),
+            tail: self.tail_rect().map(|t| Rect {
+                bottom: t.bottom + self.corner() * 2.0,
+                ..t
+            }),
         }
     }
 
@@ -968,6 +1146,22 @@ impl Keyboard {
         let mut out = Outcome::default();
         match action {
             TouchAction::Down => {
+                // Хвостик изменения размера: палец тянет его вверх или вниз, клавиши не нажимаются.
+                if self.resize_drag.is_none() {
+                    if let Some(hit) = self.tail_hit() {
+                        if hit.contains(x, y) {
+                            self.resize_drag = Some(ResizeDrag {
+                                id,
+                                start_y: y + self.screen_dy,
+                                start_scale: self.scale_eff(),
+                                moved: false,
+                            });
+                            fx.push(Effect::Haptic);
+                            out.invalidate = true;
+                            return out;
+                        }
+                    }
+                }
                 // Ручка плавающей панели: палец тянет панель, клавиши не нажимаются.
                 if self.drag.is_none() {
                     if let (Some(handle), Some(panel)) = (self.handle_rect(), self.panel_rect()) {
@@ -1024,6 +1218,30 @@ impl Keyboard {
                 }
             }
             TouchAction::Move => {
+                if let Some(d) = &self.resize_drag {
+                    if d.id == id {
+                        let (start_y, start_scale) = (d.start_y, d.start_scale);
+                        // Положение пальца берём на экране: окно клавиатуры растёт, и его координаты съезжают.
+                        let dy = (y + self.screen_dy) - start_y;
+                        let moved = d.moved || dy.abs() >= RESIZE_SLOP_DP * self.density;
+                        if let Some(d) = self.resize_drag.as_mut() {
+                            d.moved = moved;
+                        }
+                        if moved {
+                            let rows = self.letters.len().max(1) as f32;
+                            // Палец вверх (dy < 0) — выше клавиатура.
+                            let scale = (start_scale - dy / (self.base_row_height() * rows))
+                                .clamp(SCALE_MIN, self.scale_max());
+                            if (scale - self.scale).abs() > 1e-4 {
+                                self.scale = scale;
+                                self.rebuild_rects();
+                                out.relayout = true;
+                            }
+                        }
+                        out.invalidate = true;
+                        return out;
+                    }
+                }
                 if let Some((pid, part)) = self.picker_drag {
                     if pid == id {
                         self.pick_color(part, x, y);
@@ -1097,6 +1315,21 @@ impl Keyboard {
                 }
             }
             TouchAction::Up => {
+                if matches!(&self.resize_drag, Some(d) if d.id == id) {
+                    let moved = self.resize_drag.as_ref().map_or(false, |d| d.moved);
+                    self.resize_drag = None;
+                    if moved {
+                        // Размер выбран: запоминаем. Хвостик остаётся, можно подправить.
+                        fx.push(Effect::ScaleChanged(self.scale_permille()));
+                    } else {
+                        // Короткое касание хвостика — готово, он убирается.
+                        self.resizing = false;
+                        self.rebuild_rects();
+                    }
+                    out.invalidate = true;
+                    out.relayout = true;
+                    return out;
+                }
                 if matches!(self.picker_drag, Some((pid, _)) if pid == id) {
                     self.picker_drag = None;
                     fx.push(Effect::ColorChanged(self.theme));
@@ -1127,8 +1360,13 @@ impl Keyboard {
                 }
                 if let Some(pos) = self.pressed.iter().position(|p| p.0 == id) {
                     let (_, idx) = self.pressed.remove(pos);
-                    if self.rects[idx].key.kind != KeyKind::Backspace {
+                    let kind = self.rects[idx].key.kind;
+                    if kind != KeyKind::Backspace {
                         self.key_up(idx, fx);
+                    }
+                    // Появился хвостик: окно клавиатуры стало выше.
+                    if kind == KeyKind::ResizeOpen {
+                        out.relayout = true;
                     }
                 }
                 // Закончился свайп: слово по траектории (короткое касание сюда не попадает).
@@ -1144,6 +1382,12 @@ impl Keyboard {
                 out.invalidate = true;
             }
             TouchAction::Cancel => {
+                if let Some(d) = self.resize_drag.take() {
+                    if d.moved {
+                        fx.push(Effect::ScaleChanged(self.scale_permille()));
+                    }
+                    out.relayout = true;
+                }
                 if self.picker_drag.take().is_some() {
                     fx.push(Effect::ColorChanged(self.theme));
                 }
@@ -1401,6 +1645,14 @@ impl Keyboard {
             KeyKind::ColorOpen => {
                 self.palette = true;
                 self.picker.set(self.theme);
+                self.rebuild_rects();
+            }
+            KeyKind::ResizeOpen => {
+                // Меню закрывается, над клавиатурой появляется хвостик.
+                self.menu = false;
+                self.palette = false;
+                self.symbols = false;
+                self.resizing = true;
                 self.rebuild_rects();
             }
             KeyKind::ColorReset => {
@@ -2681,5 +2933,232 @@ mod tests {
         assert_eq!(k.panel_bound(1), p.top.floor() as i32);
         assert_eq!(k.panel_bound(2), p.right.ceil() as i32);
         assert_eq!(k.panel_bound(3), p.bottom.ceil() as i32);
+    }
+
+    // ------------------------------------------------------------ размер клавиатуры (хвостик)
+
+    /// Касание одним пальцем по хвостику без движения.
+    fn tap_at(k: &mut Keyboard, x: f32, y: f32) -> (Vec<Effect>, Outcome) {
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        let o = k.touch(TouchAction::Up, 1, x, y, 10, &mut fx);
+        (fx, o)
+    }
+
+    /// Нажать «↕» в меню: появляется хвостик, окно выше на его высоту (как это делает View).
+    fn start_resizing(k: &mut Keyboard) {
+        open_menu(k);
+        let (fx, o) = {
+            let (x, y) = {
+                let kr = k.rects.iter().find(|r| r.key.kind == KeyKind::ResizeOpen).expect("кнопки размера нет");
+                (kr.hit.center_x(), kr.hit.center_y())
+            };
+            tap_at(k, x, y)
+        };
+        assert!(o.relayout, "окно стало выше: View должен пересчитать размер");
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_) | Effect::SendKey(_))));
+        let h = k.height_px() as f32;
+        k.resize(1000.0, h);
+    }
+
+    #[test]
+    fn menu_has_a_resize_button_next_to_back_only_when_docked() {
+        let mut k = kb();
+        open_menu(&mut k);
+        let resize = rect_of(&k, KeyKind::ResizeOpen);
+        let back = rect_of(&k, KeyKind::MenuBack);
+        let toggle = rect_of(&k, KeyKind::FloatToggle);
+        // Квадрат того же размера, что и остальные кнопки, в нижнем ряду правее «←».
+        assert!((resize.right - resize.left - (toggle.right - toggle.left)).abs() < 1e-3);
+        assert!((resize.bottom - resize.top - (toggle.bottom - toggle.top)).abs() < 1e-3);
+        assert!(resize.left > back.right && (resize.top - back.top).abs() < 3.0);
+        let labels: Vec<String> = k.frame().keys.iter().map(|d| d.label.clone()).collect();
+        assert!(labels.contains(&"Размер клавиатуры".to_string()));
+        assert!(labels.contains(&"↕".to_string()));
+
+        // В плавающем режиме кнопки нет.
+        let mut f = kb_floating();
+        tap(&mut f, "?123");
+        tap(&mut f, "⚙");
+        assert!(f.rects.iter().all(|r| r.key.kind != KeyKind::ResizeOpen));
+    }
+
+    #[test]
+    fn resize_button_closes_menu_and_shows_the_tail_above_the_keys() {
+        let mut k = kb();
+        let before = k.height_px();
+        assert!(k.frame().tail.is_none() && k.frame().handle.is_none());
+        start_resizing(&mut k);
+
+        assert!(!k.menu_open() && k.resizing());
+        // Окно выше на высоту хвостика, клавиши под ним, над фоном прозрачная полоса.
+        assert_eq!(k.height_px(), before + 28);
+        let f = k.frame();
+        assert_eq!(f.body_top, 28.0);
+        let tail = f.tail.expect("хвостик нарисован");
+        assert!(tail.top == 0.0 && tail.bottom > f.body_top);
+        assert!((tail.center_x() - 500.0).abs() < 1e-3);
+        assert!(f.handle.is_some());
+        assert!(k.rects.iter().all(|r| r.hit.top >= 28.0 - 1e-3));
+        // Буквенная раскладка работает.
+        let fx = tap(&mut k, "q");
+        assert!(fx.contains(&commit("q")));
+        // Область касаний для Kotlin.
+        assert_eq!(k.tail_bound(1), 0);
+        assert_eq!(k.tail_bound(3), 28);
+        assert!(k.tail_bound(0) < tail.left as i32 + 1 && k.tail_bound(2) > tail.right as i32 - 1);
+    }
+
+    #[test]
+    fn dragging_the_tail_up_makes_the_keyboard_taller_and_reports_it() {
+        let mut k = kb();
+        start_resizing(&mut k);
+        let before = k.height_px();
+        let (x, y) = (500.0, 14.0);
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        // Хвостик ничего не вводит и не нажимает клавиш.
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_) | Effect::SendKey(_))));
+        // Палец ушёл вверх на 40 px по экрану; окно выросло, и его верх уехал на те же 40 px вверх.
+        k.set_screen_offset(-40.0);
+        let o = k.touch(TouchAction::Move, 1, x, y, 5, &mut fx);
+        assert!(o.relayout);
+        assert_eq!(k.scale_permille(), 1192);
+        assert!(k.height_px() > before + 35);
+        // Пока палец на хвостике, наружу ничего не уходит.
+        assert!(!fx.iter().any(|e| matches!(e, Effect::ScaleChanged(_))));
+
+        let o = k.touch(TouchAction::Up, 1, x, y, 10, &mut fx);
+        assert!(o.relayout);
+        assert!(fx.contains(&Effect::ScaleChanged(1192)));
+        // Хвостик остаётся: можно подправить.
+        assert!(k.resizing());
+        // Ряды стали выше, клавиши поехали вместе с ними.
+        let h = k.height_px() as f32;
+        k.resize(1000.0, h);
+        let q = k.rects.iter().find(|r| r.key.label == "q").unwrap();
+        assert!((q.hit.bottom - q.hit.top - 52.0 * 1.192).abs() < 0.2);
+    }
+
+    #[test]
+    fn dragging_the_tail_down_makes_the_keyboard_lower() {
+        let mut k = kb();
+        start_resizing(&mut k);
+        let (x, y) = (500.0, 14.0);
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        // Палец вниз на 52 px по экрану (клавиатура ниже, окно ниже — верх окна уехал вниз).
+        k.set_screen_offset(52.0);
+        k.touch(TouchAction::Move, 1, x, y, 5, &mut fx);
+        assert_eq!(k.scale_permille(), 750);
+        k.touch(TouchAction::Up, 1, x, y, 10, &mut fx);
+        assert!(fx.contains(&Effect::ScaleChanged(750)));
+        assert!(k.height_px() < 216 + 28);
+    }
+
+    #[test]
+    fn size_is_limited_by_min_max_and_by_half_of_the_screen() {
+        let mut k = kb();
+        start_resizing(&mut k);
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, 500.0, 14.0, 0, &mut fx);
+        k.set_screen_offset(-5000.0);
+        k.touch(TouchAction::Move, 1, 500.0, 14.0, 5, &mut fx);
+        assert_eq!(k.scale_permille(), 1600);
+        k.set_screen_offset(5000.0);
+        k.touch(TouchAction::Move, 1, 500.0, 14.0, 10, &mut fx);
+        assert_eq!(k.scale_permille(), 700);
+        k.touch(TouchAction::Up, 1, 500.0, 14.0, 15, &mut fx);
+
+        // Низкий экран: выше стандартной клавиатура не растёт, но и стандартная не уменьшается.
+        let mut low = kb();
+        low.set_screen_height(400);
+        assert!(low.set_scale(1600) || low.scale_permille() == 1000);
+        assert_eq!(low.scale_permille(), 1000);
+        assert_eq!(low.height_px(), 4 * 52 + 8);
+        // Высокий экран: предел — SCALE_MAX.
+        let mut high = kb();
+        high.set_screen_height(2000);
+        high.set_scale(5000);
+        assert_eq!(high.scale_permille(), 1600);
+    }
+
+    #[test]
+    fn short_touch_on_the_tail_finishes_resizing() {
+        let mut k = kb();
+        start_resizing(&mut k);
+        let (fx, o) = tap_at(&mut k, 500.0, 14.0);
+        assert!(!k.resizing() && k.frame().tail.is_none());
+        assert!(o.relayout);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::ScaleChanged(_) | Effect::Commit(_))));
+        assert_eq!(k.height_px(), 216);
+        assert_eq!(k.tail_bound(0), -1);
+        // Лёгкое дрожание пальца — всё ещё касание.
+        start_resizing(&mut k);
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, 500.0, 14.0, 0, &mut fx);
+        k.touch(TouchAction::Move, 1, 500.0, 16.0, 5, &mut fx);
+        k.touch(TouchAction::Up, 1, 500.0, 16.0, 10, &mut fx);
+        assert!(!k.resizing());
+        assert_eq!(k.scale_permille(), 1000);
+    }
+
+    #[test]
+    fn touch_beside_the_tail_goes_to_keys_not_resize() {
+        let mut k = kb();
+        start_resizing(&mut k);
+        // Клавиши под хвостиком работают как обычно, высота не меняется.
+        let fx = tap(&mut k, "w");
+        assert!(fx.contains(&commit("w")));
+        assert!(k.resizing());
+        assert_eq!(k.scale_permille(), 1000);
+    }
+
+    #[test]
+    fn saved_size_is_restored_and_survives_reset_but_tail_does_not() {
+        let mut k = kb();
+        assert!(k.set_scale(1300));
+        assert!(!k.set_scale(1300));
+        // Ряды выше: 4 × 67.6 + 8.
+        assert_eq!(k.height_px(), (4.0 * 52.0 * 1.3 + 8.0) as i32);
+        start_resizing(&mut k);
+        assert!(k.resizing());
+        k.reset(0);
+        assert!(!k.resizing() && k.frame().tail.is_none());
+        assert_eq!(k.scale_permille(), 1300);
+        // Предел при чтении настроек.
+        assert!(k.set_scale(10_000));
+        assert_eq!(k.scale_permille(), 1600);
+        assert!(k.set_scale(10));
+        assert_eq!(k.scale_permille(), 700);
+    }
+
+    #[test]
+    fn size_applies_to_the_floating_panel_and_floating_mode_drops_the_tail() {
+        let mut k = kb_floating();
+        let before = k.panel_rect().unwrap();
+        k.set_scale(1500);
+        let h = k.height_px() as f32;
+        k.resize(1000.0, h);
+        let after = k.panel_rect().unwrap();
+        assert!(after.bottom - after.top > before.bottom - before.top + 90.0);
+
+        let mut d = kb();
+        start_resizing(&mut d);
+        assert!(d.set_floating(true));
+        assert!(!d.resizing() && d.frame().tail.is_none());
+    }
+
+    #[test]
+    fn cancel_of_a_resize_drag_keeps_the_size_and_reports_it() {
+        let mut k = kb();
+        start_resizing(&mut k);
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, 500.0, 14.0, 0, &mut fx);
+        k.set_screen_offset(-52.0);
+        k.touch(TouchAction::Move, 1, 500.0, 14.0, 5, &mut fx);
+        let o = k.touch(TouchAction::Cancel, 1, 0.0, 0.0, 10, &mut fx);
+        assert!(o.relayout);
+        assert!(fx.contains(&Effect::ScaleChanged(1250)));
     }
 }

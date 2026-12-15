@@ -1,12 +1,12 @@
 package com.swipeglide
-// Версия: 1.6 (15.12)
+// Версия: 1.7 (15.12)
 
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.SharedPreferences
 
-/** Настройки клавиатуры в SharedPreferences: язык, автоматический пробел после свайпа, запоминание слов, плавающий режим, цвет;
+/** Настройки клавиатуры в SharedPreferences: язык, автоматический пробел после свайпа, запоминание слов, плавающий режим, цвет, высота;
  *  отдельно — показ ярлыка приложения (хранится в состоянии компонента, а не в SharedPreferences). */
 object Prefs {
     private const val FILE = "swipeglide"
@@ -16,6 +16,7 @@ object Prefs {
     private const val KEY_FLOATING = "floating"
     private const val KEY_FLOAT_X = "float_x"
     private const val KEY_FLOAT_Y = "float_y"
+    private const val KEY_SCALE = "height_scale"
     const val KEY_COLOR = "color"
 
     /** Цвет клавиатуры (ARGB), 0 — стандартный. */
@@ -24,6 +25,14 @@ object Prefs {
 
     fun setColor(context: Context, color: Int) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(KEY_COLOR, color).apply()
+    }
+
+    /** Высота клавиатуры, тысячные доли (1000 — стандартная). Меняется хвостиком над клавиатурой (кнопка в меню). */
+    fun scale(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(KEY_SCALE, 1000)
+
+    fun setScale(context: Context, permille: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(KEY_SCALE, permille).apply()
     }
 
     /** Следить за изменением настроек. Слушателя должен хранить вызывающий. */

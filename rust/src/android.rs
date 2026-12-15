@@ -1,4 +1,4 @@
-// Версия: 1.9 (15.12)
+// Версия: 2.0 (15.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -135,6 +135,9 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                     "(II)V",
                     &[JValue::Int(x), JValue::Int(y)],
                 )
+                .map(|_| ()),
+            Effect::ScaleChanged(permille) => env
+                .call_method(service, "onScaleChanged", "(I)V", &[JValue::Int(permille)])
                 .map(|_| ()),
             Effect::OpenSettings => env
                 .call_method(service, "openSettings", "()V", &[])
@@ -398,6 +401,48 @@ pub extern "system" fn Java_com_swipeglide_Native_setScreenHeight(
     })
 }
 
+/// Сохранённая высота клавиатуры (тысячные доли, 1000 — стандартная). `true` — высота изменилась.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setScale(
+    _env: JNIEnv,
+    _class: JClass,
+    permille: jint,
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.set_scale(permille) as jboolean,
+        None => 0,
+    })
+}
+
+/// Где окно клавиатуры на экране по вертикали (`rawY − y` касания), px: хвостик меняет высоту окна,
+/// поэтому палец считается в координатах экрана.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setScreenOffset(
+    _env: JNIEnv,
+    _class: JClass,
+    dy: jfloat,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.set_screen_offset(dy);
+        }
+    })
+}
+
+/// Граница области касания хвостика изменения размера в px (0 — left, 1 — top, 2 — right, 3 — bottom);
+/// −1 — хвостика нет. Kotlin по ней оставляет приложению касания мимо хвостика.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_tailBound(
+    _env: JNIEnv,
+    _class: JClass,
+    side: jint,
+) -> jint {
+    guard(-1, || match lock().as_ref() {
+        Some(ui) => ui.kb.tail_bound(side),
+        None => -1,
+    })
+}
+
 /// Граница плавающей панели в px (0 — left, 1 — top, 2 — right, 3 — bottom); −1 — режим выключен.
 /// Kotlin по ней задаёт область касаний окна: вне панели касания уходят в приложение.
 #[no_mangle]
@@ -645,17 +690,21 @@ fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
     };
 
     // Фон: всё окно или, в плавающем режиме, только закруглённая панель (остальное прозрачно).
+    // Над фоном без плавающего режима может стоять хвостик изменения размера (полоса над ним прозрачна).
     set_color(env, &paint, frame.bg)?;
     match frame.panel {
         Some(panel) => draw_round_rect(env, canvas, &paint, panel, frame.panel_corner)?,
         None => {
+            if let Some(tail) = frame.tail {
+                draw_round_rect(env, canvas, &paint, tail, frame.panel_corner)?;
+            }
             env.call_method(
                 canvas,
                 "drawRect",
                 "(FFFFLandroid/graphics/Paint;)V",
                 &[
                     JValue::Float(0.0),
-                    JValue::Float(0.0),
+                    JValue::Float(frame.body_top),
                     JValue::Float(frame.width),
                     JValue::Float(frame.height),
                     JValue::Object(paint.as_obj()),
@@ -663,7 +712,7 @@ fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
             )?;
         }
     }
-    // Ручка перетаскивания плавающей панели.
+    // Ручка перетаскивания плавающей панели или хвостика изменения размера.
     if let Some(handle) = frame.handle {
         set_color(env, &paint, frame.handle_color)?;
         let radius = (handle.bottom - handle.top) / 2.0;

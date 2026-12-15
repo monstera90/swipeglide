@@ -1,11 +1,12 @@
 package com.swipeglide
-// Версия: 2.9 (15.12)
+// Версия: 3.0 (15.12)
 
 import android.content.Intent
 import android.content.SharedPreferences
 import android.inputmethodservice.InputMethodService
 import android.inputmethodservice.InputMethodService.Insets
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Build
 import android.text.InputType
 import android.view.KeyEvent
@@ -16,7 +17,7 @@ import android.view.inputmethod.EditorInfo
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
- * [onFloatingChanged], [onFloatMoved], [openSettings] и [onColorChanged].
+ * [onFloatingChanged], [onFloatMoved], [openSettings], [onColorChanged] и [onScaleChanged].
  */
 class SwipeGlideService : InputMethodService() {
 
@@ -56,6 +57,7 @@ class SwipeGlideService : InputMethodService() {
         Native.setFloating(Prefs.floating(this))
         Native.setFloatPos(Prefs.floatX(this), Prefs.floatY(this))
         Native.setColor(Prefs.color(this))
+        Native.setScale(Prefs.scale(this))
         keyboard = view
         return view
     }
@@ -71,6 +73,9 @@ class SwipeGlideService : InputMethodService() {
         Native.setLearning(Prefs.learnWords(this) && canLearn(info))
         // Без информации о поле Enter всегда вставляет перевод строки.
         Native.reset(info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION)
+        // Размер мог измениться, а хвостик изменения размера после сброса убран: высота окна другая.
+        Native.setScale(Prefs.scale(this))
+        keyboard?.onLayoutModeChanged()
         keyboard?.refreshInset()
         keyboard?.invalidate()
         navBarDark()
@@ -137,10 +142,24 @@ class SwipeGlideService : InputMethodService() {
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         val view = keyboard ?: return
-        val left = Native.panelBound(0)
-        if (left < 0) return
         val loc = IntArray(2)
         view.getLocationInWindow(loc)
+        val left = Native.panelBound(0)
+        if (left < 0) {
+            // Обычный режим. Пока над клавиатурой стоит хвостик изменения размера, приложение не сдвигается
+            // из-за него (хвостик лежит поверх), а касания мимо хвостика и клавиатуры проходят в приложение.
+            val tailLeft = Native.tailBound(0)
+            if (tailLeft < 0) return
+            val bodyTop = loc[1] + Native.tailBound(3)
+            outInsets.contentTopInsets = bodyTop
+            outInsets.visibleTopInsets = bodyTop
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+            outInsets.touchableRegion.set(loc[0], bodyTop, loc[0] + view.width, loc[1] + view.height)
+            outInsets.touchableRegion.union(
+                Rect(loc[0] + tailLeft, loc[1] + Native.tailBound(1), loc[0] + Native.tailBound(2), bodyTop),
+            )
+            return
+        }
         val bottom = loc[1] + view.height
         outInsets.contentTopInsets = bottom
         outInsets.visibleTopInsets = bottom
@@ -220,6 +239,11 @@ class SwipeGlideService : InputMethodService() {
     /** Цвет выбран на палитре в меню клавиатуры (ARGB, 0 — стандартный): запоминаем выбор. */
     fun onColorChanged(color: Int) {
         Prefs.setColor(this, color)
+    }
+
+    /** Высоту клавиатуры изменили хвостиком (тысячные доли, 1000 — стандартная): запоминаем выбор. */
+    fun onScaleChanged(permille: Int) {
+        Prefs.setScale(this, permille)
     }
 
     /** Панель перетащили: запоминаем положение (тысячные доли свободного места). */

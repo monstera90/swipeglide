@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.5 (14.12)
+// Версия: 1.6 (15.12)
 
 import android.graphics.Canvas
 
@@ -34,6 +34,15 @@ object Native {
     /** Высота экрана в px: от неё зависит высота окна клавиатуры в плавающем режиме. true — высоту надо пересчитать. */
     @JvmStatic external fun setScreenHeight(px: Int): Boolean
 
+    /** Сохранённая высота клавиатуры, тысячные доли (1000 — стандартная; меняется хвостиком над клавиатурой). true — высота изменилась. */
+    @JvmStatic external fun setScale(permille: Int): Boolean
+
+    /** Где окно клавиатуры на экране по вертикали (rawY − y касания), px: окно меняет высоту, и палец считается в координатах экрана. */
+    @JvmStatic external fun setScreenOffset(dy: Float)
+
+    /** Граница области касания хвостика изменения размера в px: 0 — left, 1 — top, 2 — right, 3 — bottom; −1 — хвостика нет. */
+    @JvmStatic external fun tailBound(side: Int): Int
+
     /** Граница плавающей панели в px: 0 — left, 1 — top, 2 — right, 3 — bottom; −1 — режим выключен. */
     @JvmStatic external fun panelBound(side: Int): Int
 
@@ -54,7 +63,7 @@ object Native {
     @JvmStatic external fun draw(canvas: Canvas)
 
     /** action: 0 down, 1 up, 2 move, 3 cancel. Результат: бит 0 — перерисовать, бит 1 — запустить таймер,
-     *  бит 2 — панель перетащили: пересчитать область касаний окна. */
+     *  бит 2 — панель перетащили или изменилась высота окна: пересчитать размер и область касаний. */
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float, time: Long): Int
 
     /** true — таймер повтора нужен и дальше. */

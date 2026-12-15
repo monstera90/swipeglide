@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.2 (14.12)
+// Версия: 1.3 (15.12)
 
 import android.content.Context
 import android.graphics.Canvas
@@ -127,6 +127,9 @@ class KeyboardView(context: Context, service: SwipeGlideService) : View(context)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        // Хвостик изменения размера меняет высоту окна, и координаты внутри него съезжают:
+        // сообщаем, где окно на экране, чтобы палец считался в координатах экрана.
+        Native.setScreenOffset(e.rawY - e.y)
         val t = e.eventTime
         var flags = 0
         when (e.actionMasked) {
@@ -150,7 +153,8 @@ class KeyboardView(context: Context, service: SwipeGlideService) : View(context)
             removeCallbacks(ticker)
             postDelayed(ticker, TICK_MS)
         }
-        // Панель перетащили: система должна узнать новую область касаний (SwipeGlideService.onComputeInsets).
+        // Панель перетащили или изменилась высота клавиатуры: пересчитать размер окна и область касаний
+        // (SwipeGlideService.onComputeInsets).
         if ((flags and 4) != 0) requestLayout()
         return true
     }
