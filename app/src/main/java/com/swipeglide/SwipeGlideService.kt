@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.6 (15.12)
+// Версия: 3.7 (15.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -25,6 +25,7 @@ import android.view.inputmethod.InputContentInfo
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
+ * [wordBeforeCursor], [onUserWordsChanged],
  * [onFloatingChanged], [onFloatMoved], [openSettings], [openWords], [checkForUpdate], [onColorChanged], [onScaleChanged],
  * [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
  *
@@ -442,6 +443,17 @@ class SwipeGlideService : InputMethodService() {
         }
     }
 
+    /**
+     * Вызывается из Rust перед запоминанием: целое слово перед курсором. Пусто, если поле его не
+     * отдаёт или курсор стоит внутри слова.
+     */
+    fun wordBeforeCursor(): String {
+        val connection = currentInputConnection ?: return ""
+        if (connection.getTextAfterCursor(1, 0)?.firstOrNull()?.isLetter() == true) return ""
+        val before = connection.getTextBeforeCursor(WORD_LOOKBACK, 0) ?: return ""
+        return before.toString().takeLastWhile { it.isLetter() }
+    }
+
     /** Запомнено новое слово: сохраняем личный словарь в файлы (вызывается из Rust). */
     fun onUserWordsChanged() {
         UserWords.save(applicationContext)
@@ -450,6 +462,9 @@ class SwipeGlideService : InputMethodService() {
     private companion object {
         /** Столько после переключения режима повторный старт ввода считается его следствием (мс). */
         const val MODE_SWITCH_GRACE_MS = 2000L
+
+        /** Сколько символов перед курсором читать, чтобы взять слово целиком (больше самого длинного). */
+        const val WORD_LOOKBACK = 64
         val NAV_BAR_COLOR: Int = Color.parseColor("#202124")
 
         /** Приложение пометило скопированное как конфиденциальное (ClipDescription.EXTRA_IS_SENSITIVE, Android 13+). */

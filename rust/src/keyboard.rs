@@ -1,4 +1,4 @@
-// Версия: 2.9 (15.12)
+// Версия: 3.0 (15.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -129,6 +129,23 @@ pub const RESIZE_SLOP_DP: f32 = 4.0;
 /// Слова короче или длиннее не запоминаются в личный словарь (буквы).
 pub const MIN_LEARN_LEN: usize = 3;
 pub const MAX_LEARN_LEN: usize = 30;
+/// Слово из поля ввода, которое надо запомнить вместо набранного `typed`. `field` — целое слово
+/// перед курсором. Приложение может заново запустить ввод посреди слова (часто сразу после первой
+/// буквы), и тогда `typed` — только конец слова: запоминаем то, что действительно стоит в поле.
+/// `None` — поле не подтверждает набранное или такое слово запоминать нельзя.
+pub fn field_word(lang: Lang, typed: &str, field: &str) -> Option<String> {
+    let word = field.to_lowercase().replace('ё', "е");
+    let letters = match lang {
+        Lang::Ru => 'а'..='я',
+        Lang::En => 'a'..='z',
+    };
+    let fits = !typed.is_empty()
+        && word.ends_with(typed)
+        && word.chars().count() <= MAX_LEARN_LEN
+        && word.chars().all(|c| letters.contains(&c));
+    fits.then_some(word)
+}
+
 /// Сколько точек траектории свайпа хранить (защита от бесконечного жеста).
 pub const MAX_GLIDE_POINTS: usize = 2000;
 
@@ -1743,7 +1760,11 @@ impl Keyboard {
                         if g.points.len() < MAX_GLIDE_POINTS {
                             g.points.push(GlidePoint { x, y, t: now });
                         }
-                        self.finish_glide(&g.points, fx);
+                        match self.slipped_key(&g.points) {
+                            // Палец при нажатии лишь соскользнул за край клавиши: это та же буква.
+                            Some(idx) => self.key_up(idx, fx),
+                            None => self.finish_glide(&g.points, fx),
+                        }
                     }
                 }
                 // Перерисовать всегда: после долгого нажатия или смены языка палец ещё держит «пустое» место.
@@ -1916,11 +1937,23 @@ impl Keyboard {
         None
     }
 
+    /// Клавиша начала жеста, если он слишком короткий для свайпа (декодер такие отбрасывает).
+    fn slipped_key(&self, points: &[GlidePoint]) -> Option<usize> {
+        let unit = self.glide_geometry()?.unit();
+        let length: f32 = points
+            .windows(2)
+            .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+            .sum();
+        if length >= decoder::MIN_GLIDE_KEYS * unit {
+            return None;
+        }
+        let first = points.first()?;
+        self.key_at(first.x, first.y)
+    }
+
     /// Свайп закончен: ввести лучшее слово (с учётом Shift). Пробел после него откладывается
     /// до следующего ввода; перед ним самим ставится отложенный пробел предыдущего слова.
     fn finish_glide(&mut self, points: &[GlidePoint], fx: &mut Vec<Effect>) {
-        // Слово введено свайпом целиком: набранное по буквам до него не запоминаем.
-        self.typed.clear();
         let Some(geo) = self.glide_geometry() else {
             return;
         };
@@ -1928,6 +1961,8 @@ impl Keyboard {
         let Some(word) = self.decode_glide(&geo, &pts) else {
             return;
         };
+        // Слово введено свайпом целиком: набранное по буквам до него не запоминаем.
+        self.typed.clear();
         let text = match self.shift {
             Shift::Off => word,
             Shift::Once => {
@@ -2879,6 +2914,30 @@ mod tests {
         k.touch(TouchAction::Move, 1, x + 4.0, y + 2.0, 5, &mut fx);
         k.touch(TouchAction::Up, 1, x + 4.0, y + 2.0, 10, &mut fx);
         assert_eq!(only_commits(&fx), vec![commit("h")]);
+    }
+
+    #[test]
+    fn tap_slipping_over_the_key_edge_still_types_letter() {
+        let mut k = kb_with_dict(Lang::En, &EN_WORDS);
+        let (x, y) = center(&k, "h");
+        let idx = k.key_at(x, y).unwrap();
+        let edge = k.rects[idx].hit.right;
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, edge - 2.0, y, 0, &mut fx);
+        k.touch(TouchAction::Move, 1, edge + 2.0, y, 5, &mut fx);
+        k.touch(TouchAction::Up, 1, edge + 2.0, y, 10, &mut fx);
+        assert_eq!(only_commits(&fx), vec![commit("h")]);
+    }
+
+    #[test]
+    fn field_word_restores_the_lost_beginning() {
+        let ru = |typed, field| field_word(Lang::Ru, typed, field);
+        assert_eq!(ru("еправильно", "Неправильно"), Some("неправильно".to_string()));
+        assert_eq!(ru("ланшет", "планшет"), Some("планшет".to_string()));
+        assert_eq!(ru("елка", "Ёлка"), Some("елка".to_string()));
+        assert_eq!(ru("мартфон", ""), None, "поле не подтверждает слово");
+        assert_eq!(ru("привет", "мир"), None);
+        assert_eq!(ru("фон", "smartфон"), None, "смесь алфавитов");
     }
 
     #[test]

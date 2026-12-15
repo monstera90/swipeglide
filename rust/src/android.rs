@@ -1,4 +1,4 @@
-// Версия: 2.6 (15.12)
+// Версия: 2.7 (15.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -15,7 +15,7 @@ use jni::JNIEnv;
 
 use crate::color::{self, Picker};
 use crate::dictionary;
-use crate::keyboard::{Effect, Keyboard, PickerFrame, Rect, TouchAction};
+use crate::keyboard::{field_word, Effect, Keyboard, PickerFrame, Rect, TouchAction};
 use crate::layout::Lang;
 use crate::settings;
 
@@ -174,14 +174,23 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                     &[JValue::Int(value as i32)],
                 )
                 .map(|_| ()),
-            Effect::LearnWord(word, lang) => {
-                // Личный словарь живёт в Rust; Kotlin просим сохранить его в файл.
-                if dictionary::user_learn(Lang::from_code(lang), &word) {
-                    env.call_method(service, "onUserWordsChanged", "()V", &[])
-                        .map(|_| ())
-                } else {
-                    Ok(())
-                }
+            Effect::LearnWord(typed, lang) => {
+                let lang = Lang::from_code(lang);
+                // Запоминаем слово в том виде, в каком оно стоит в поле ввода.
+                env.call_method(service, "wordBeforeCursor", "()Ljava/lang/String;", &[])
+                    .and_then(|v| v.l())
+                    .and_then(|o| {
+                        let o = JString::from(o);
+                        let field: String = env.get_string(&o)?.into();
+                        let _ = env.delete_local_ref(o);
+                        // Личный словарь живёт в Rust; Kotlin просим сохранить его в файл.
+                        match field_word(lang, &typed, &field) {
+                            Some(word) if dictionary::user_learn(lang, &word) => env
+                                .call_method(service, "onUserWordsChanged", "()V", &[])
+                                .map(|_| ()),
+                            _ => Ok(()),
+                        }
+                    })
             }
         };
         if result.is_err() {
