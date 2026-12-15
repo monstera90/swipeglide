@@ -1,11 +1,10 @@
 package com.swipeglide
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (15.12)
 
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.View
 
@@ -16,7 +15,6 @@ import android.view.View
 class ColorPickerView(context: Context) : View(context) {
 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val target = Rect()
     private var part = 0
 
     init {
@@ -38,13 +36,12 @@ class ColorPickerView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val w = (height * ASPECT).toInt()
-        // Считаем в половинном размере и растягиваем: так круг рисуется без задержек.
-        val bw = w / 2
-        val bh = height / 2
-        if (bw <= 0 || bh <= 0) return
-        val bitmap = Bitmap.createBitmap(Native.pickerPixels(bw, bh), bw, bh, Bitmap.Config.ARGB_8888)
-        target.set(0, 0, w, height)
-        canvas.drawBitmap(bitmap, null, target, paint)
+        if (w <= 0 || height <= 0) return
+        // Картинка считается в полном размере (1 пиксель к 1): растяжение давало ступенчатые края.
+        // Края фигур сглажены прозрачностью в самой картинке.
+        val bitmap = Bitmap.createBitmap(Native.pickerPixels(w, height), w, height, Bitmap.Config.ARGB_8888)
+        canvas.drawBitmap(bitmap, 0f, 0f, paint)
+        bitmap.recycle()
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {

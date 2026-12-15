@@ -1,4 +1,4 @@
-// Версия: 1.9 (14.12)
+// Версия: 2.0 (15.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -540,6 +540,11 @@ impl Keyboard {
             return false;
         }
         self.bottom_inset = v;
+        // Положение плавающей панели зависит от отступа снизу, а позиции клавиш кэшируются:
+        // без пересчёта панель уезжает, а клавиши остаются на старом месте.
+        if self.floating {
+            self.rebuild_rects();
+        }
         true
     }
 
@@ -1465,6 +1470,17 @@ mod tests {
         assert!(k.set_inset(100));
         assert_eq!(k.height_px(), base + 100);
         assert!(!k.set_inset(100));
+    }
+
+    #[test]
+    fn floating_keys_follow_panel_when_inset_changes() {
+        let mut k = kb_floating();
+        assert!(k.set_inset(120));
+        let panel = k.panel_rect().unwrap();
+        for kr in &k.rects {
+            assert!(kr.hit.top >= panel.top + k.float_handle_h() - 0.01);
+            assert!(kr.hit.bottom <= panel.bottom + 0.01);
+        }
     }
 
     // ---------------------------------------------------------------- русский язык

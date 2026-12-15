@@ -1,4 +1,4 @@
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (15.12)
 //! Цвет клавиатуры: палитра из одного выбранного цвета и палитра выбора на экране настроек
 //! (цветовой круг, слева от него бегунок яркости). От Android не зависит.
 
@@ -186,7 +186,8 @@ impl Picker {
         from_hsv(self.h, self.s, self.v)
     }
 
-    /// Картинка палитры: пиксели ARGB по строкам.
+    /// Картинка палитры: пиксели ARGB по строкам. Края круга, бегунка и кольца сглажены
+    /// (прозрачность на границе), поэтому картинку нужно считать в полном размере, без растяжения.
     pub fn pixels(&self, width: usize, height: usize) -> Vec<i32> {
         let mut out = vec![0i32; width * height];
         let hf = height as f32;
@@ -200,32 +201,81 @@ impl Picker {
         let level = ((1.0 - self.v) * hf).clamp(line * 2.0, hf - line * 2.0);
         for (i, px) in out.iter_mut().enumerate() {
             let (x, y) = ((i % width) as f32 + 0.5, (i / width) as f32 + 0.5);
-            let mut color = 0;
-            if x < slider {
+            let mut acc = Acc::new();
+            // Бегунок яркости.
+            let in_slider = cover(x - slider);
+            if in_slider > 0.0 {
+                acc.over(from_hsv(self.h, self.s, 1.0 - y / hf), in_slider);
                 let d = (y - level).abs();
-                color = if d <= line {
-                    WHITE
-                } else if d <= line * 2.0 {
-                    BLACK
-                } else {
-                    from_hsv(self.h, self.s, 1.0 - y / hf)
-                };
-            } else {
-                let (dx, dy) = (x - left - r, y - r);
-                let dist = dx.hypot(dy);
-                if dist <= r {
-                    color = from_hsv(dy.atan2(dx).to_degrees().rem_euclid(360.0), dist / r, 1.0);
-                }
-                let d = (x - mx).hypot(y - my) - ring;
-                if d.abs() <= line {
-                    color = WHITE;
-                } else if d > line && d <= line * 2.0 {
-                    color = BLACK;
-                }
+                acc.over(BLACK, in_slider * edge(line * 2.0 - d));
+                acc.over(WHITE, in_slider * edge(line - d));
             }
-            *px = color as i32;
+            // Цветовой круг и кольцо выбранного цвета.
+            let (dx, dy) = (x - left - r, y - r);
+            let dist = dx.hypot(dy);
+            let in_wheel = cover(dist - r);
+            if in_wheel > 0.0 {
+                let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                acc.over(from_hsv(hue, (dist / r).min(1.0), 1.0), in_wheel);
+            }
+            let d = (x - mx).hypot(y - my) - ring;
+            acc.over(BLACK, edge(line * 2.0 - d) * edge(d + line));
+            acc.over(WHITE, edge(line - d.abs()));
+            *px = acc.argb() as i32;
         }
         out
+    }
+}
+
+/// Доля пикселя под фигурой, чья граница в `d` пикселях от его центра (d < 0 — внутри).
+fn cover(d: f32) -> f32 {
+    (0.5 - d).clamp(0.0, 1.0)
+}
+
+/// Доля пикселя под полосой: `margin` — расстояние от центра пикселя до края полосы внутрь.
+fn edge(margin: f32) -> f32 {
+    (margin + 0.5).clamp(0.0, 1.0)
+}
+
+/// Накопление слоёв пикселя с прозрачностью (цвета с предумноженной альфой).
+struct Acc {
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+}
+
+impl Acc {
+    fn new() -> Acc {
+        Acc {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }
+    }
+
+    /// Положить поверх цвет `c` с долей покрытия `alpha`.
+    fn over(&mut self, c: u32, alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let keep = 1.0 - alpha;
+        self.r = channel(c, 16) * alpha + self.r * keep;
+        self.g = channel(c, 8) * alpha + self.g * keep;
+        self.b = channel(c, 0) * alpha + self.b * keep;
+        self.a = alpha + self.a * keep;
+    }
+
+    fn argb(&self) -> u32 {
+        if self.a <= 0.0 {
+            return 0;
+        }
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        (byte(self.a) << 24)
+            | (byte(self.r / self.a) << 16)
+            | (byte(self.g / self.a) << 8)
+            | byte(self.b / self.a)
     }
 }
 
@@ -266,5 +316,22 @@ mod tests {
         assert_eq!(p.hit(5.0, 50.0, 100.0), PART_SLIDER);
         assert_eq!(p.hit(78.0, 50.0, 100.0), PART_WHEEL);
         assert_eq!(p.drag(PART_SLIDER, 5.0, 100.0, 100.0), BLACK);
+    }
+
+    #[test]
+    fn picker_edges_are_smooth() {
+        let mut p = Picker::new();
+        p.set(0xFFFF_0000);
+        let (w, h) = (256usize, 200usize);
+        let px = p.pixels(w, h);
+        // На границе круга есть частично прозрачные пиксели, а не только 0 или 255.
+        let partial = px.iter().filter(|&&c| {
+            let a = ((c as u32) >> 24) & 0xFF;
+            a > 0 && a < 255
+        });
+        assert!(partial.count() > 100);
+        // Углы картинки прозрачны, центр круга непрозрачен.
+        assert_eq!((px[w * h - 1] as u32) >> 24, 0);
+        assert_eq!((px[(h / 2) * w + w / 2] as u32) >> 24, 255);
     }
 }
