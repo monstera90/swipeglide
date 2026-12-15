@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.4 (15.12)
+// Версия: 1.5 (15.12)
 
 import android.app.Activity
 import android.os.Bundle
@@ -57,10 +57,6 @@ class SettingsActivity : Activity(), View.OnClickListener {
             }
             return
         }
-        if (v.id == ID_RESET_COLOR) {
-            findViewById<ColorPickerView>(ID_COLOR)?.reset()
-            return
-        }
         Native.settingsClick(this, v.id)
     }
 
@@ -73,9 +69,5 @@ class SettingsActivity : Activity(), View.OnClickListener {
 
         /** Совпадает с ID_SHOW_ICON в rust/src/settings.rs. */
         const val ID_SHOW_ICON = 1010
-
-        /** Совпадают с ID_COLOR и ID_RESET_COLOR в rust/src/settings.rs. */
-        const val ID_COLOR = 1008
-        const val ID_RESET_COLOR = 1009
     }
 }

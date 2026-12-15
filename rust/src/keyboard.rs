@@ -1,4 +1,4 @@
-// Версия: 2.1 (15.12)
+// Версия: 2.2 (15.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -25,8 +25,9 @@
 //! квадратные кнопки: «⚙» открывает экран настроек приложения (`Effect::OpenSettings`), «🎨» —
 //! палитру выбора цвета прямо на клавиатуре (`palette`, `picker`): бегунок яркости и круг занимают
 //! три верхних ряда, цвет меняется под пальцем сразу, а при отпускании уходит наружу эффектом
-//! `Effect::ColorChanged`; кнопка «Стандартный цвет» возвращает прежний вид. Кнопка «←» закрывает
-//! палитру, а из меню возвращает на раскладку знаков.
+//! `Effect::ColorChanged`. Слева от палитры стоят две кнопки одного размера: «↺» (без подписи)
+//! возвращает стандартный цвет, под ней «←» закрывает палитру, а из меню возвращает на раскладку
+//! знаков. Палитра занимает всю высоту клавиатуры, включая нижний ряд.
 //!
 //! Плавающий режим: клавиатура — узкая панель (`panel_rect`) с ручкой сверху, которую можно
 //! перетащить в любое место окна клавиатуры. Окно клавиатуры в этом режиме выше самой панели
@@ -64,6 +65,8 @@ pub const LANG_SWIPE_DP: f32 = 40.0;
 /// Плавающая панель: ширина не больше этой (dp) и не больше доли ширины экрана.
 pub const FLOAT_MAX_WIDTH_DP: f32 = 480.0;
 pub const FLOAT_WIDTH_FRACTION: f32 = 0.9;
+/// Ширина кнопок «←» и «↺» в меню — десятые доли ширины клавиатуры (как у «ABC» / «?123»).
+const MENU_BUTTON_UNITS: f32 = 1.5;
 /// Высота ручки над рядами клавиш (dp).
 pub const FLOAT_HANDLE_DP: f32 = 24.0;
 /// Какую долю высоты экрана занимает окно клавиатуры в плавающем режиме (место для перетаскивания).
@@ -655,21 +658,24 @@ impl Keyboard {
 
     /// Клавиши дополнительного меню: три квадратные кнопки друг под другом (плавающий режим,
     /// настройки приложения, палитра) и «←» в нижнем ряду на месте кнопки «ABC». Когда открыта
-    /// палитра, остаются только «←» и «Стандартный цвет» — верхние ряды занимает сама палитра.
+    /// палитра, остаются только «↺» (стандартный цвет) и «←» — две кнопки в левой колонке, одна
+    /// над другой; всё остальное место отдано палитре.
     fn menu_rects(&self) -> Vec<KeyRect> {
         let mut out = Vec::new();
         if self.width <= 0.0 {
             return out;
         }
         if self.palette {
-            out.push(self.bottom_key("Стандартный цвет", KeyKind::ColorReset, 1.5, 6.5));
+            // Пиктограмма без подписи; стоит в ряду над «←».
+            let above = self.letters.len().saturating_sub(2);
+            out.push(self.row_key(above, "↺", KeyKind::ColorReset, 0.0, MENU_BUTTON_UNITS));
         } else {
             out.push(self.menu_square(0, "", KeyKind::FloatToggle));
             out.push(self.menu_square(1, "⚙", KeyKind::SettingsOpen));
             out.push(self.menu_square(2, "🎨", KeyKind::ColorOpen));
         }
         // Нижний ряд: «←» той же ширины, что «ABC» / «?123» (вес 1.5 из 10).
-        out.push(self.bottom_key("←", KeyKind::MenuBack, 0.0, 1.5));
+        out.push(self.bottom_key("←", KeyKind::MenuBack, 0.0, MENU_BUTTON_UNITS));
         out
     }
 
@@ -700,11 +706,16 @@ impl Keyboard {
 
     /// Клавиша в нижнем ряду от `from` до `to` десятых долей ширины клавиатуры.
     fn bottom_key(&self, label: &str, kind: KeyKind, from: f32, to: f32) -> KeyRect {
+        self.row_key(self.letters.len().saturating_sub(1), label, kind, from, to)
+    }
+
+    /// Клавиша в ряду `row` от `from` до `to` десятых долей ширины клавиатуры.
+    fn row_key(&self, row: usize, label: &str, kind: KeyKind, from: f32, to: f32) -> KeyRect {
         let (ox, oy, kw) = self.board();
         let rh = self.row_height();
         let gap = self.gap();
         let unit = kw / 10.0;
-        let row_top = oy + self.v_pad() + (self.letters.len() as f32 - 1.0) * rh;
+        let row_top = oy + self.v_pad() + row as f32 * rh;
         KeyRect {
             key: Key::new(label, kind, to - from),
             hit: Rect {
@@ -723,18 +734,26 @@ impl Keyboard {
     }
 
     /// Место палитры выбора цвета: (левый край, верх, высота) в px. Палитра занимает все ряды
-    /// меню, кроме нижнего, и стоит по центру. `None` — палитра закрыта.
+    /// клавиатуры (и нижний тоже) и стоит по центру правее левой колонки кнопок; если места по
+    /// ширине не хватает (узкая плавающая панель), уменьшается целиком. `None` — палитра закрыта.
     fn picker_box(&self) -> Option<(f32, f32, f32)> {
         if !self.menu || !self.palette || self.width <= 0.0 {
             return None;
         }
         let (ox, oy, kw) = self.board();
-        let rows = (self.letters.len() as f32 - 1.0).max(1.0);
+        let gap = self.gap();
+        let rows_h = self.letters.len().max(1) as f32 * self.row_height();
+        // Левая колонка кнопок («↺», «←») и по зазору с каждой стороны от палитры.
+        let min_left = ox + kw / 10.0 * MENU_BUTTON_UNITS + gap;
+        let max_width = (ox + kw - gap - min_left).max(0.0);
         // Целые размеры: по ним рисуется картинка, и касания считаются от тех же чисел.
-        let height = (rows * self.row_height() - self.gap() * 2.0).floor();
+        let height = (rows_h - gap * 2.0)
+            .min(max_width / color::picker_width(1.0))
+            .floor()
+            .max(0.0);
         let width = color::picker_width(height).floor();
-        let left = ox + ((kw - width) / 2.0).max(0.0);
-        let top = oy + self.v_pad() + self.gap();
+        let left = (ox + (kw - width) / 2.0).max(min_left);
+        let top = oy + self.v_pad() + (rows_h - height) / 2.0;
         Some((left, top, height))
     }
 
@@ -2401,17 +2420,22 @@ mod tests {
         assert!(k.frame().picker.is_none());
         tap_kind(&mut k, KeyKind::ColorOpen);
 
-        // Палитра на месте кнопок меню: остались только «Стандартный цвет» и «←».
+        // Палитра на месте кнопок меню: остались только «↺» (без подписи) и «←».
         let picker = k.frame().picker.expect("палитра показана");
         assert!(picker.width > picker.height && picker.pixels.len() == picker.width * picker.height);
         assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::ColorReset));
         assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::FloatToggle));
         let labels: Vec<String> = k.frame().keys.iter().map(|d| d.label.clone()).collect();
         assert!(!labels.contains(&"Цвет клавиатуры".to_string()));
+        assert!(!labels.contains(&"Стандартный цвет".to_string()));
+        assert!(labels.contains(&"↺".to_string()));
 
-        // Палитра целиком выше нижнего ряда.
+        // Кнопки слева от палитры, «↺» над «←»; палитра не заходит на них.
+        let reset = rect_of(&k, KeyKind::ColorReset);
         let back = rect_of(&k, KeyKind::MenuBack);
-        assert!(picker.top + picker.height as f32 <= back.top);
+        assert!((reset.left - back.left).abs() < 1e-3 && (reset.right - back.right).abs() < 1e-3);
+        assert!(reset.bottom <= back.top + 1e-3);
+        assert!(picker.left >= reset.right && picker.left >= back.right);
 
         // «←» закрывает палитру, но не меню; второй раз — выход на раскладку знаков.
         tap(&mut k, "←");
@@ -2419,6 +2443,28 @@ mod tests {
         assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::FloatToggle));
         tap(&mut k, "←");
         assert!(!k.menu_open());
+    }
+
+    #[test]
+    fn palette_takes_the_whole_keyboard_height_and_fits_the_width() {
+        let mut k = kb();
+        open_menu(&mut k);
+        tap_kind(&mut k, KeyKind::ColorOpen);
+        let rows_h = 4.0 * 52.0;
+        let (left, top, h) = k.picker_box().unwrap();
+        // Все четыре ряда, а не три: палитра заходит и на нижний ряд.
+        assert!(h > 3.0 * 52.0 && h <= rows_h);
+        assert!(top >= 4.0 && top + h <= 4.0 + rows_h);
+        assert!(left + color::picker_width(h).floor() <= k.width);
+
+        // Узкая панель: палитра уменьшается, но не выходит за край и не залезает на кнопки.
+        let hh = k.height;
+        k.resize(300.0, hh);
+        let (left, _, h2) = k.picker_box().unwrap();
+        assert!(h2 > 0.0 && h2 < h);
+        let reset = rect_of(&k, KeyKind::ColorReset);
+        assert!(left >= reset.right);
+        assert!(left + color::picker_width(h2).floor() <= 300.0);
     }
 
     #[test]
