@@ -1,6 +1,7 @@
 package com.swipeglide
-// Версия: 2.8 (14.12)
+// Версия: 2.9 (15.12)
 
+import android.content.Intent
 import android.content.SharedPreferences
 import android.inputmethodservice.InputMethodService
 import android.inputmethodservice.InputMethodService.Insets
@@ -15,7 +16,7 @@ import android.view.inputmethod.EditorInfo
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
- * [onFloatingChanged] и [onFloatMoved].
+ * [onFloatingChanged], [onFloatMoved], [openSettings] и [onColorChanged].
  */
 class SwipeGlideService : InputMethodService() {
 
@@ -208,6 +209,17 @@ class SwipeGlideService : InputMethodService() {
         navBarDark()
         // Высота окна клавиатуры и область касаний в новом режиме другие.
         keyboard?.onLayoutModeChanged()
+    }
+
+    /** Кнопка «Настройки клавиатуры» в меню: открываем экран настроек приложения (проверка обновлений, галочки). */
+    fun openSettings() {
+        val intent = Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }
+    }
+
+    /** Цвет выбран на палитре в меню клавиатуры (ARGB, 0 — стандартный): запоминаем выбор. */
+    fun onColorChanged(color: Int) {
+        Prefs.setColor(this, color)
     }
 
     /** Панель перетащили: запоминаем положение (тысячные доли свободного места). */

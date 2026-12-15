@@ -1,4 +1,4 @@
-// Версия: 1.8 (14.12)
+// Версия: 1.9 (15.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -15,7 +15,7 @@ use jni::JNIEnv;
 
 use crate::color::{self, Picker};
 use crate::dictionary;
-use crate::keyboard::{Effect, Keyboard, Rect, TouchAction};
+use crate::keyboard::{Effect, Keyboard, PickerFrame, Rect, TouchAction};
 use crate::layout::Lang;
 use crate::settings;
 
@@ -134,6 +134,17 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                     "onFloatMoved",
                     "(II)V",
                     &[JValue::Int(x), JValue::Int(y)],
+                )
+                .map(|_| ()),
+            Effect::OpenSettings => env
+                .call_method(service, "openSettings", "()V", &[])
+                .map(|_| ()),
+            Effect::ColorChanged(value) => env
+                .call_method(
+                    service,
+                    "onColorChanged",
+                    "(I)V",
+                    &[JValue::Int(value as i32)],
                 )
                 .map(|_| ()),
             Effect::LearnWord(word, lang) => {
@@ -570,6 +581,60 @@ fn draw_trail(
     Ok(())
 }
 
+/// Палитра выбора цвета (открывается из меню): картинка целиком, один пиксель к одному.
+fn draw_picker(
+    env: &mut JNIEnv,
+    canvas: &JObject,
+    paint: &GlobalRef,
+    picker: &PickerFrame,
+) -> JResult<()> {
+    if picker.width == 0 || picker.height == 0 || picker.pixels.len() < picker.width * picker.height
+    {
+        return Ok(());
+    }
+    let colors = env.new_int_array(picker.pixels.len() as i32)?;
+    env.set_int_array_region(&colors, 0, &picker.pixels)?;
+    let colors_obj = JObject::from(colors);
+    let config = env
+        .get_static_field(
+            "android/graphics/Bitmap$Config",
+            "ARGB_8888",
+            "Landroid/graphics/Bitmap$Config;",
+        )?
+        .l()?;
+    let bitmap = env
+        .call_static_method(
+            "android/graphics/Bitmap",
+            "createBitmap",
+            "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;",
+            &[
+                JValue::Object(&colors_obj),
+                JValue::Int(picker.width as i32),
+                JValue::Int(picker.height as i32),
+                JValue::Object(&config),
+            ],
+        )?
+        .l()?;
+    // Непрозрачная кисть: на картинку действует её прозрачность.
+    set_color(env, paint, 0xFFFF_FFFF)?;
+    env.call_method(
+        canvas,
+        "drawBitmap",
+        "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V",
+        &[
+            JValue::Object(&bitmap),
+            JValue::Float(picker.left),
+            JValue::Float(picker.top),
+            JValue::Object(paint.as_obj()),
+        ],
+    )?;
+    env.call_method(&bitmap, "recycle", "()V", &[])?;
+    let _ = env.delete_local_ref(bitmap);
+    let _ = env.delete_local_ref(config);
+    let _ = env.delete_local_ref(colors_obj);
+    Ok(())
+}
+
 fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
     let (frame, paint) = {
         let g = lock();
@@ -603,6 +668,11 @@ fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
         set_color(env, &paint, frame.handle_color)?;
         let radius = (handle.bottom - handle.top) / 2.0;
         draw_round_rect(env, canvas, &paint, handle, radius)?;
+    }
+
+    // Палитра выбора цвета (меню настроек): на месте верхних рядов, клавиш там нет.
+    if let Some(picker) = &frame.picker {
+        draw_picker(env, canvas, &paint, picker)?;
     }
 
     // Метрики шрифта для крупного, мелкого и подсказочного размера: (ascent, descent).

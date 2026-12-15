@@ -1,6 +1,8 @@
-// Версия: 1.1 (15.12)
+// Версия: 1.2 (15.12)
 //! Цвет клавиатуры: палитра из одного выбранного цвета и палитра выбора на экране настроек
 //! (цветовой круг, слева от него бегунок яркости). От Android не зависит.
+
+use std::cell::RefCell;
 
 use crate::keyboard::{
     COLOR_BG, COLOR_HANDLE, COLOR_HINT, COLOR_KEY, COLOR_KEY_PRESSED, COLOR_KEY_SPECIAL,
@@ -131,11 +133,62 @@ pub struct Picker {
     v: f32,
     /// Свой цвет ещё не выбран.
     standard: bool,
+    /// Картинка цветового круга: от выбранного цвета она не зависит, поэтому считается один раз
+    /// на размер (иначе палец, ведущий по палитре, заставлял бы считать круг заново на каждый кадр).
+    wheel: RefCell<WheelCache>,
 }
 
-/// Левый край круга и его радиус (px) при высоте палитры `height`.
-fn wheel(height: f32) -> (f32, f32) {
-    (height * (SLIDER_W + GAP), height / 2.0)
+/// Готовый цветовой круг: ARGB по строкам, прозрачность — доля пикселя под кругом.
+struct WheelCache {
+    width: usize,
+    height: usize,
+    px: Vec<u32>,
+}
+
+impl WheelCache {
+    fn build(width: usize, height: usize) -> WheelCache {
+        let (cx, cy, r) = wheel(height as f32);
+        let mut px = vec![0u32; width * height];
+        for (i, out) in px.iter_mut().enumerate() {
+            let (x, y) = ((i % width) as f32 + 0.5, (i / width) as f32 + 0.5);
+            let (dx, dy) = (x - cx, y - cy);
+            let dist = dx.hypot(dy);
+            let coverage = cover(dist - r);
+            if coverage > 0.0 {
+                let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                let alpha = (coverage * 255.0).round() as u32;
+                *out = (alpha << 24) | (from_hsv(hue, (dist / r).min(1.0), 1.0) & 0x00FF_FFFF);
+            }
+        }
+        WheelCache { width, height, px }
+    }
+}
+
+/// Ширина картинки палитры (px) при высоте `height`: бегунок + промежуток + круг.
+pub fn picker_width(height: f32) -> f32 {
+    height * (SLIDER_W + GAP + 1.0)
+}
+
+/// Радиус кольца выбранного цвета и толщина его линии (px) при высоте палитры `height`.
+fn ring_radius(height: f32) -> f32 {
+    height * 0.045
+}
+
+fn line_width(height: f32) -> f32 {
+    (height * 0.012).max(1.0)
+}
+
+/// Запас между краем картинки и краем круга. Кольцо выбранного цвета на самом краю круга
+/// (насыщенность 1) выходит наружу на свой радиус и обводку; без запаса картинка обрезала его.
+fn wheel_margin(height: f32) -> f32 {
+    // Два пикселя запаса: ширина картинки при пересчёте в целые px может округлиться вниз.
+    ring_radius(height) + line_width(height) * 2.0 + 2.0
+}
+
+/// Центр круга (x, y) и его радиус (px) при высоте палитры `height`.
+fn wheel(height: f32) -> (f32, f32, f32) {
+    let cx = height * (SLIDER_W + GAP) + height / 2.0;
+    (cx, height / 2.0, height / 2.0 - wheel_margin(height))
 }
 
 impl Picker {
@@ -145,6 +198,11 @@ impl Picker {
             s: 0.0,
             v: 0.0,
             standard: true,
+            wheel: RefCell::new(WheelCache {
+                width: 0,
+                height: 0,
+                px: Vec::new(),
+            }),
         }
     }
 
@@ -159,10 +217,10 @@ impl Picker {
 
     /// Что под пальцем: бегунок, круг или ничего.
     pub fn hit(&self, x: f32, y: f32, height: f32) -> i32 {
-        let (left, r) = wheel(height);
+        let (cx, cy, r) = wheel(height);
         if x >= 0.0 && x <= height * (SLIDER_W + GAP / 2.0) && y >= 0.0 && y <= height {
             PART_SLIDER
-        } else if (x - left - r).hypot(y - r) <= r * 1.05 {
+        } else if (x - cx).hypot(y - cy) <= r + wheel_margin(height) {
             PART_WHEEL
         } else {
             PART_NONE
@@ -174,8 +232,8 @@ impl Picker {
         if part == PART_SLIDER {
             self.v = (1.0 - y / height).clamp(0.0, 1.0);
         } else {
-            let (left, r) = wheel(height);
-            let (dx, dy) = (x - left - r, y - r);
+            let (cx, cy, r) = wheel(height);
+            let (dx, dy) = (x - cx, y - cy);
             self.h = dy.atan2(dx).to_degrees().rem_euclid(360.0);
             self.s = (dx.hypot(dy) / r).min(1.0);
             if self.standard {
@@ -190,15 +248,24 @@ impl Picker {
     /// (прозрачность на границе), поэтому картинку нужно считать в полном размере, без растяжения.
     pub fn pixels(&self, width: usize, height: usize) -> Vec<i32> {
         let mut out = vec![0i32; width * height];
+        if width == 0 || height == 0 {
+            return out;
+        }
         let hf = height as f32;
-        let (left, r) = wheel(hf);
+        let (cx, cy, r) = wheel(hf);
         let slider = hf * SLIDER_W;
-        let line = (hf * 0.012).max(1.0);
-        let ring = hf * 0.045;
+        let line = line_width(hf);
+        let ring = ring_radius(hf);
+        // Дальше этого расстояния от центра кольца его линии уже не видно.
+        let reach = ring + line * 2.0 + 1.0;
         let angle = self.h.to_radians();
-        let mx = left + r + angle.cos() * self.s * r;
-        let my = r + angle.sin() * self.s * r;
+        let mx = cx + angle.cos() * self.s * r;
+        let my = cy + angle.sin() * self.s * r;
         let level = ((1.0 - self.v) * hf).clamp(line * 2.0, hf - line * 2.0);
+        let mut cache = self.wheel.borrow_mut();
+        if cache.width != width || cache.height != height {
+            *cache = WheelCache::build(width, height);
+        }
         for (i, px) in out.iter_mut().enumerate() {
             let (x, y) = ((i % width) as f32 + 0.5, (i / width) as f32 + 0.5);
             let mut acc = Acc::new();
@@ -210,17 +277,17 @@ impl Picker {
                 acc.over(BLACK, in_slider * edge(line * 2.0 - d));
                 acc.over(WHITE, in_slider * edge(line - d));
             }
-            // Цветовой круг и кольцо выбранного цвета.
-            let (dx, dy) = (x - left - r, y - r);
-            let dist = dx.hypot(dy);
-            let in_wheel = cover(dist - r);
-            if in_wheel > 0.0 {
-                let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
-                acc.over(from_hsv(hue, (dist / r).min(1.0), 1.0), in_wheel);
+            // Цветовой круг (готовая картинка).
+            let wheel_px = cache.px[i];
+            if wheel_px >> 24 != 0 {
+                acc.over(wheel_px | BLACK, (wheel_px >> 24) as f32 / 255.0);
             }
-            let d = (x - mx).hypot(y - my) - ring;
-            acc.over(BLACK, edge(line * 2.0 - d) * edge(d + line));
-            acc.over(WHITE, edge(line - d.abs()));
+            // Кольцо выбранного цвета.
+            if (x - mx).abs() <= reach && (y - my).abs() <= reach {
+                let d = (x - mx).hypot(y - my) - ring;
+                acc.over(BLACK, edge(line * 2.0 - d) * edge(d + line));
+                acc.over(WHITE, edge(line - d.abs()));
+            }
             *px = acc.argb() as i32;
         }
         out
@@ -316,6 +383,41 @@ mod tests {
         assert_eq!(p.hit(5.0, 50.0, 100.0), PART_SLIDER);
         assert_eq!(p.hit(78.0, 50.0, 100.0), PART_WHEEL);
         assert_eq!(p.drag(PART_SLIDER, 5.0, 100.0, 100.0), BLACK);
+    }
+
+    #[test]
+    fn selection_ring_is_never_clipped_at_the_wheel_edge() {
+        // Кольцо на краю круга (насыщенность 1) в любую сторону целиком внутри картинки:
+        // крайние строки и столбец остаются прозрачными.
+        for color in [0xFFFF_0000u32, 0xFF80_FF00, 0xFF80_00FF, 0xFFFF_00FF] {
+            let mut p = Picker::new();
+            p.set(color);
+            let h = 200usize;
+            let w = picker_width(h as f32) as usize;
+            let px = p.pixels(w, h);
+            let alpha = |x: usize, y: usize| (px[y * w + x] as u32) >> 24;
+            // Бегунок слева занимает всю высоту, поэтому смотрим только справа от него.
+            for x in (h * 28 / 100)..w {
+                assert_eq!(alpha(x, 0), 0, "верхняя строка, цвет {color:#x}");
+                assert_eq!(alpha(x, h - 1), 0, "нижняя строка, цвет {color:#x}");
+            }
+            for y in 0..h {
+                assert_eq!(alpha(w - 1, y), 0, "правый столбец, цвет {color:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_edge_still_picks_full_saturation() {
+        let mut p = Picker::new();
+        p.set(0xFF80_8080);
+        let h = 100.0;
+        let (cx, cy, r) = wheel(h);
+        // Палец у самого края круга и за ним (в запасе): цвет полностью насыщенный.
+        let c = p.drag(PART_WHEEL, cx + r + 2.0, cy, h);
+        let (_, s, _) = to_hsv(c);
+        assert!(s > 0.99);
+        assert_eq!(p.hit(cx + r + 2.0, cy, h), PART_WHEEL);
     }
 
     #[test]
