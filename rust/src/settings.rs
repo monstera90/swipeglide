@@ -1,4 +1,4 @@
-// Версия: 1.3 (14.12)
+// Версия: 1.4 (15.12)
 //! Экран-помощник: включить клавиатуру, выбрать её и проверить набор.
 //! Интерфейс собирается из Rust через JNI; Activity-оболочка на Kotlin
 //! реализует View.OnClickListener и передаёт нажатия сюда.
@@ -24,6 +24,8 @@ const ID_CLEAR_WORDS: i32 = 1007;
 /// Палитра цвета (ColorPickerView.kt) и кнопка возврата к стандартному (SettingsActivity).
 const ID_COLOR: i32 = 1008;
 const ID_RESET_COLOR: i32 = 1009;
+/// Галочка «Показывать ярлык приложения» (состояние и переключение alias — в Kotlin: Prefs.showIcon).
+const ID_SHOW_ICON: i32 = 1010;
 
 const INTRO: &str = "SwipeGlide — клавиатура (каркас).\n\n\
 1. Включите её в настройках.\n\
@@ -163,6 +165,13 @@ pub fn build(env: &mut JNIEnv, activity: &JObject) -> JResult<()> {
         activity,
         ID_LEARN_WORDS,
         "Запоминать набранные слова (получают приоритет при свайпе)",
+    )?;
+    add_checkbox(
+        env,
+        &column,
+        activity,
+        ID_SHOW_ICON,
+        "Показывать ярлык приложения",
     )?;
     add_button(env, &column, activity, ID_CLEAR_WORDS, "Очистить мои слова")?;
 

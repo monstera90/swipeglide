@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.3 (14.12)
+// Версия: 1.4 (15.12)
 
 import android.app.Activity
 import android.os.Bundle
@@ -20,6 +20,7 @@ class SettingsActivity : Activity(), View.OnClickListener {
         // Галочку создаёт Rust, а её состояние хранится в настройках.
         findViewById<CheckBox>(ID_AUTO_SPACE)?.isChecked = Prefs.autoSpace(this)
         findViewById<CheckBox>(ID_LEARN_WORDS)?.isChecked = Prefs.learnWords(this)
+        findViewById<CheckBox>(ID_SHOW_ICON)?.isChecked = Prefs.showIcon(this)
         // При каждом открытии экрана тихо проверяем, нет ли новой сборки на GitHub.
         updater.check(manual = false)
     }
@@ -44,6 +45,18 @@ class SettingsActivity : Activity(), View.OnClickListener {
             Prefs.setLearnWords(this, (v as CheckBox).isChecked)
             return
         }
+        if (v.id == ID_SHOW_ICON) {
+            val show = (v as CheckBox).isChecked
+            Prefs.setShowIcon(this, show)
+            if (!show) {
+                Toast.makeText(
+                    this,
+                    "Ярлык скрыт. Настройки открываются из настроек клавиатур системы или кнопкой «⚙» в меню клавиатуры",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            return
+        }
         if (v.id == ID_RESET_COLOR) {
             findViewById<ColorPickerView>(ID_COLOR)?.reset()
             return
@@ -57,6 +70,9 @@ class SettingsActivity : Activity(), View.OnClickListener {
 
         /** Совпадает с ID_LEARN_WORDS в rust/src/settings.rs. */
         const val ID_LEARN_WORDS = 1006
+
+        /** Совпадает с ID_SHOW_ICON в rust/src/settings.rs. */
+        const val ID_SHOW_ICON = 1010
 
         /** Совпадают с ID_COLOR и ID_RESET_COLOR в rust/src/settings.rs. */
         const val ID_COLOR = 1008

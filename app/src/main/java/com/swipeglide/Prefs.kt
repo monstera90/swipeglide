@@ -1,10 +1,13 @@
 package com.swipeglide
-// Версия: 1.5 (14.12)
+// Версия: 1.6 (15.12)
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.SharedPreferences
 
-/** Настройки клавиатуры в SharedPreferences: язык, автоматический пробел после свайпа, запоминание слов, плавающий режим, цвет. */
+/** Настройки клавиатуры в SharedPreferences: язык, автоматический пробел после свайпа, запоминание слов, плавающий режим, цвет;
+ *  отдельно — показ ярлыка приложения (хранится в состоянии компонента, а не в SharedPreferences). */
 object Prefs {
     private const val FILE = "swipeglide"
     private const val KEY_LANG = "lang"
@@ -54,6 +57,25 @@ object Prefs {
 
     fun setLearnWords(context: Context, enabled: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LEARN_WORDS, enabled).apply()
+    }
+
+    /** Компонент-ярлык: activity-alias с LAUNCHER в AndroidManifest.xml. */
+    private fun launcherAlias(context: Context) =
+        ComponentName(context.packageName, "com.swipeglide.LauncherAlias")
+
+    /**
+     * Показан ли ярлык приложения в списке программ. По умолчанию показан.
+     * Источник правды — само состояние alias в системе: при переустановке оно сбрасывается вместе с приложением.
+     */
+    fun showIcon(context: Context): Boolean =
+        context.packageManager.getComponentEnabledSetting(launcherAlias(context)) !=
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+
+    /** Показать или скрыть ярлык приложения. Приложение при этом не закрывается (DONT_KILL_APP). */
+    fun setShowIcon(context: Context, enabled: Boolean) {
+        val state = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        context.packageManager.setComponentEnabledSetting(launcherAlias(context), state, PackageManager.DONT_KILL_APP)
     }
 
     /** Плавающий режим клавиатуры (кнопка в меню настроек на раскладке знаков). По умолчанию выключен. */
