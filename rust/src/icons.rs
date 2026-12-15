@@ -1,0 +1,235 @@
+// Версия: 1.0 (15.12)
+//! Значки кнопок меню настроек, нарисованные в пикселях (без шрифтов и картинок из ресурсов):
+//! шестерёнка «Настройки клавиатуры» в цветном «эмодзи»-стиле, как у палитры «🎨», и значок
+//! кнопки плавающего режима. Значок плавающего режима показывает, что выбрано: прикреплённая
+//! клавиатура лежит на нижнем краю экрана, плавающая — приподнята, уже и с ручкой сверху.
+//! Каждая функция возвращает квадрат `size`×`size` пикселей ARGB (не премультиплицированных,
+//! по строкам); край сглаживается по расстоянию до контура. От Android не зависит.
+
+use std::f32::consts::PI;
+
+/// Зубцов у шестерёнки.
+const GEAR_TEETH: u32 = 8;
+/// Контур шестерёнки и её заливка (сверху светлее, снизу темнее).
+const GEAR_OUTLINE: u32 = 0xFF45_5A64;
+const GEAR_TOP: u32 = 0xFFEC_EFF1;
+const GEAR_BOTTOM: u32 = 0xFF90_A4AE;
+
+/// Доля пикселя, закрытая фигурой, по расстоянию `d` (px, внутри — меньше нуля) от центра пикселя до контура.
+fn coverage(d: f32) -> f32 {
+    (0.5 - d).clamp(0.0, 1.0)
+}
+
+/// Расстояние до скруглённого прямоугольника с центром (`cx`, `cy`), полуразмерами `hw`, `hh` и радиусом `r`.
+fn sd_rrect(x: f32, y: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = (x - cx).abs() - (hw - r);
+    let qy = (y - cy).abs() - (hh - r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+/// Смесь двух непрозрачных цветов: `t` = 0 — `a`, 1 — `b`.
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |shift: u32| {
+        let from = ((a >> shift) & 0xFF) as f32;
+        let to = ((b >> shift) & 0xFF) as f32;
+        (from + (to - from) * t).round() as u32
+    };
+    0xFF00_0000 | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+/// Холст: пиксели с премультиплицированным альфа-каналом (r, g, b, a в долях единицы).
+struct Canvas {
+    n: usize,
+    buf: Vec<[f32; 4]>,
+}
+
+impl Canvas {
+    fn new(n: usize) -> Self {
+        Canvas {
+            n,
+            buf: vec![[0.0; 4]; n * n],
+        }
+    }
+
+    /// Залить фигуру: `sdf(x, y)` — расстояние до контура (внутри — меньше нуля), `color(x, y)` — цвет ARGB.
+    fn fill<S, C>(&mut self, sdf: S, color: C)
+    where
+        S: Fn(f32, f32) -> f32,
+        C: Fn(f32, f32) -> u32,
+    {
+        for yi in 0..self.n {
+            for xi in 0..self.n {
+                let x = xi as f32 + 0.5;
+                let y = yi as f32 + 0.5;
+                let c = coverage(sdf(x, y));
+                if c <= 0.0 {
+                    continue;
+                }
+                let col = color(x, y);
+                let a = ((col >> 24) & 0xFF) as f32 / 255.0 * c;
+                let src = [
+                    ((col >> 16) & 0xFF) as f32 / 255.0,
+                    ((col >> 8) & 0xFF) as f32 / 255.0,
+                    (col & 0xFF) as f32 / 255.0,
+                ];
+                let p = &mut self.buf[yi * self.n + xi];
+                for i in 0..3 {
+                    p[i] = src[i] * a + p[i] * (1.0 - a);
+                }
+                p[3] = a + p[3] * (1.0 - a);
+            }
+        }
+    }
+
+    /// Пиксели ARGB без премультипликации, по строкам.
+    fn into_pixels(self) -> Vec<i32> {
+        self.buf
+            .iter()
+            .map(|p| {
+                let a = p[3];
+                if a <= 0.0 {
+                    return 0;
+                }
+                let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+                let argb =
+                    (byte(a) << 24) | (byte(p[0] / a) << 16) | (byte(p[1] / a) << 8) | byte(p[2] / a);
+                argb as i32
+            })
+            .collect()
+    }
+}
+
+/// Шестерёнка «Настройки»: восемь зубцов, отверстие по центру (сквозь него видна клавиша),
+/// серо-голубая заливка с тёмным контуром.
+pub fn gear(size: usize) -> Vec<i32> {
+    let s = size as f32;
+    let mut canvas = Canvas::new(size);
+    let (cx, cy) = (s / 2.0, s / 2.0);
+    let body = 0.34 * s;
+    let hole = 0.13 * s;
+    let stroke = 0.04 * s;
+    let step = 2.0 * PI / GEAR_TEETH as f32;
+    // Зубец один: угол сворачивается в сектор шириной в один шаг, и точка попадает в «первый» зубец.
+    let sd = |x: f32, y: f32| -> f32 {
+        let dx = x - cx;
+        let dy = y - cy;
+        let rho = dx.hypot(dy);
+        let folded = (dy.atan2(dx) + step / 2.0).rem_euclid(step) - step / 2.0;
+        let tooth = sd_rrect(
+            rho * folded.cos(),
+            rho * folded.sin(),
+            0.38 * s,
+            0.0,
+            0.08 * s,
+            0.10 * s,
+            0.03 * s,
+        );
+        (rho - body).min(tooth).max(hole - rho)
+    };
+    canvas.fill(&sd, |_, _| GEAR_OUTLINE);
+    canvas.fill(
+        |x, y| sd(x, y) + stroke,
+        |_, y| mix(GEAR_TOP, GEAR_BOTTOM, (y / s - 0.05) / 0.9),
+    );
+    canvas.into_pixels()
+}
+
+/// Кнопка плавающего режима: экран телефона и клавиатура на нём цветом `ink`.
+/// `floating` — клавиатура плавающая (приподнята над нижним краем, уже, с ручкой сверху);
+/// иначе она прикреплена: стоит на нижнем краю экрана во всю его ширину.
+pub fn float_toggle(size: usize, floating: bool, ink: u32) -> Vec<i32> {
+    let s = size as f32;
+    let mut canvas = Canvas::new(size);
+    // Контур экрана.
+    let line = 0.06 * s;
+    canvas.fill(
+        |x, y| sd_rrect(x, y, 0.5 * s, 0.5 * s, 0.27 * s, 0.38 * s, 0.07 * s).abs() - line / 2.0,
+        |_, _| ink,
+    );
+    // Панель клавиатуры (доли размера): плавающая меньше и выше, прикреплённая — на нижнем крае.
+    let (x0, y0, x1, y1) = if floating {
+        (0.32f32, 0.45f32, 0.68f32, 0.71f32)
+    } else {
+        (0.26f32, 0.58f32, 0.74f32, 0.85f32)
+    };
+    // Клавиши — сетка 4 × 3 внутри панели.
+    let cw = (x1 - x0) * s / 4.0;
+    let ch = (y1 - y0) * s / 3.0;
+    let left = x0 * s;
+    let top = y0 * s;
+    let gap = 0.012 * s;
+    canvas.fill(
+        |x, y| {
+            let lx = (x - left).rem_euclid(cw) - cw / 2.0;
+            let ly = (y - top).rem_euclid(ch) - ch / 2.0;
+            let key = sd_rrect(lx, ly, 0.0, 0.0, cw / 2.0 - gap, ch / 2.0 - gap, 0.012 * s);
+            let panel = sd_rrect(
+                x,
+                y,
+                (x0 + x1) / 2.0 * s,
+                (y0 + y1) / 2.0 * s,
+                (x1 - x0) / 2.0 * s,
+                (y1 - y0) / 2.0 * s,
+                0.0,
+            );
+            key.max(panel)
+        },
+        |_, _| ink,
+    );
+    // Ручка, за которую плавающую панель тянут.
+    if floating {
+        canvas.fill(
+            |x, y| sd_rrect(x, y, 0.5 * s, 0.385 * s, 0.075 * s, 0.016 * s, 0.016 * s),
+            |_, _| ink,
+        );
+    }
+    canvas.into_pixels()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INK: u32 = 0xFFFF_FFFF;
+
+    fn alpha(p: i32) -> u32 {
+        ((p as u32) >> 24) & 0xFF
+    }
+
+    #[test]
+    fn icons_are_square_pixel_buffers() {
+        assert_eq!(gear(64).len(), 64 * 64);
+        assert_eq!(float_toggle(48, true, INK).len(), 48 * 48);
+        assert!(gear(0).is_empty());
+    }
+
+    #[test]
+    fn gear_has_a_hole_and_transparent_corners() {
+        let n = 80;
+        let px = gear(n);
+        assert_eq!(alpha(px[n / 2 * n + n / 2]), 0, "в центре отверстие");
+        assert_eq!(alpha(px[0]), 0, "углы прозрачны");
+        // Тело шестерёнки между отверстием и зубцами непрозрачно.
+        let body = px[(n / 2) * n + n / 2 + (0.25 * n as f32) as usize];
+        assert_eq!(alpha(body), 255);
+    }
+
+    #[test]
+    fn float_toggle_differs_by_state_and_uses_ink_colour() {
+        let docked = float_toggle(80, false, INK);
+        let floating = float_toggle(80, true, INK);
+        assert_ne!(docked, floating);
+        for p in docked.iter().chain(floating.iter()) {
+            if alpha(*p) == 255 {
+                assert_eq!((*p as u32) & 0x00FF_FFFF, 0x00FF_FFFF, "рисуется только цветом ink");
+            }
+        }
+        // Прикреплённая клавиатура стоит на нижнем краю экрана, плавающая — выше: под ней пусто.
+        let n = 80;
+        let row = |px: &Vec<i32>, y: usize| (0..n).any(|x| alpha(px[y * n + x]) > 200 && x > n / 3 && x < 2 * n / 3);
+        let low = (0.80 * n as f32) as usize;
+        assert!(row(&docked, low));
+        assert!(!row(&floating, low));
+    }
+}

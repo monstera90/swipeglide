@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.0 (15.12)
+// Версия: 3.1 (15.12)
 
 import android.content.Intent
 import android.content.SharedPreferences
@@ -8,6 +8,7 @@ import android.inputmethodservice.InputMethodService.Insets
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
+import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
@@ -22,6 +23,9 @@ import android.view.inputmethod.EditorInfo
 class SwipeGlideService : InputMethodService() {
 
     private var keyboard: KeyboardView? = null
+
+    // Когда в последний раз переключили плавающий режим кнопкой в меню (uptime, мс).
+    private var floatSwitchedAt = -MODE_SWITCH_GRACE_MS
 
     // Цвет меняют на экране настроек, пока клавиатура может быть открыта: применяем сразу.
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -72,7 +76,11 @@ class SwipeGlideService : InputMethodService() {
         if (modeChanged || posChanged) keyboard?.onLayoutModeChanged()
         Native.setLearning(Prefs.learnWords(this) && canLearn(info))
         // Без информации о поле Enter всегда вставляет перевод строки.
-        Native.reset(info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION)
+        val imeOptions = info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        // Смена плавающего режима меняет окно клавиатуры, и приложение заново запускает ввод в том же
+        // поле: открытое меню настроек при этом не закрываем, чтобы режим можно было откатить сразу.
+        val afterModeSwitch = SystemClock.uptimeMillis() - floatSwitchedAt < MODE_SWITCH_GRACE_MS
+        if (restarting || afterModeSwitch) Native.restart(imeOptions) else Native.reset(imeOptions)
         // Размер мог измениться, а хвостик изменения размера после сброса убран: высота окна другая.
         Native.setScale(Prefs.scale(this))
         keyboard?.onLayoutModeChanged()
@@ -224,6 +232,7 @@ class SwipeGlideService : InputMethodService() {
 
     /** Плавающий режим включили или выключили кнопкой в меню настроек: запоминаем выбор. */
     fun onFloatingChanged(enabled: Boolean) {
+        floatSwitchedAt = SystemClock.uptimeMillis()
         Prefs.setFloating(this, enabled)
         navBarDark()
         // Высота окна клавиатуры и область касаний в новом режиме другие.
@@ -257,6 +266,8 @@ class SwipeGlideService : InputMethodService() {
     }
 
     private companion object {
+        /** Столько после переключения режима повторный старт ввода считается его следствием (мс). */
+        const val MODE_SWITCH_GRACE_MS = 2000L
         val NAV_BAR_COLOR: Int = Color.parseColor("#202124")
     }
 }

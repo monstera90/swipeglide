@@ -1,4 +1,4 @@
-// Версия: 2.0 (15.12)
+// Версия: 2.1 (15.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -470,6 +470,21 @@ pub extern "system" fn Java_com_swipeglide_Native_reset(
     })
 }
 
+/// Повторный запуск ввода в том же поле: как `reset`, но открытое меню настроек остаётся
+/// (смена режима клавиатуры заставляет приложение заново запускать ввод).
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_restart(
+    _env: JNIEnv,
+    _class: JClass,
+    ime_options: jint,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.restart(ime_options);
+        }
+    })
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_swipeglide_Native_touch(
     mut env: JNIEnv,
@@ -790,6 +805,11 @@ fn draw_impl(env: &mut JNIEnv, canvas: &JObject) -> JResult<()> {
             let hint_y = key.rect.top + frame.hint_text * 0.35 - hint_ascent;
             draw_text(env, canvas, &paint, key.hint.as_str(), hint_x, hint_y)?;
         }
+    }
+
+    // Значки кнопок (шестерёнки, плавающий режим) — поверх клавиш, как картинка палитры.
+    for icon in &frame.icons {
+        draw_picker(env, canvas, &paint, icon)?;
     }
 
     // Линия свайпа — поверх клавиш.

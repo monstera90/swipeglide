@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.6 (15.12)
+// Версия: 1.7 (15.12)
 
 import android.graphics.Canvas
 
@@ -18,6 +18,9 @@ object Native {
     @JvmStatic external fun setInset(inset: Int): Boolean
     @JvmStatic external fun resize(width: Int, height: Int)
     @JvmStatic external fun reset(imeOptions: Int)
+
+    /** Повторный запуск ввода в том же поле: как [reset], но открытое меню настроек остаётся открытым. */
+    @JvmStatic external fun restart(imeOptions: Int)
 
     /** Язык раскладки: код как в Rust (0 — русский, 1 — English). true — раскладка изменилась. */
     @JvmStatic external fun setLang(code: Int): Boolean
