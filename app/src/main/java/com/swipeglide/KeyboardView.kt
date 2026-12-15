@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.3 (15.12)
+// Версия: 1.4 (15.12)
 
 import android.content.Context
 import android.graphics.Canvas
@@ -14,7 +14,10 @@ import android.view.WindowManager
  * Оболочка над Rust: отдаёт касания и Canvas в libswipeglide.so.
  * Раскладка, геометрия, Shift, повтор Backspace и отрисовка — в rust/src.
  */
-class KeyboardView(context: Context, service: SwipeGlideService) : View(context) {
+class KeyboardView(context: Context, private val service: SwipeGlideService) : View(context) {
+
+    // Содержимое карточек буфера обмена рисуется поверх того, что нарисовал Rust.
+    private val clipPanel = ClipboardPanel(context)
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -124,6 +127,7 @@ class KeyboardView(context: Context, service: SwipeGlideService) : View(context)
 
     override fun onDraw(canvas: Canvas) {
         Native.draw(canvas)
+        if (Native.clipOpen()) clipPanel.draw(canvas, service.clipboard)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {

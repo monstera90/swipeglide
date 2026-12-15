@@ -1,4 +1,4 @@
-// Версия: 2.2 (15.12)
+// Версия: 2.3 (15.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -144,6 +144,15 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                 .map(|_| ()),
             Effect::CheckUpdate => env
                 .call_method(service, "checkForUpdate", "()V", &[])
+                .map(|_| ()),
+            Effect::ClipPaste(n) => env
+                .call_method(service, "onClipPaste", "(I)V", &[JValue::Int(n as i32)])
+                .map(|_| ()),
+            Effect::ClipDelete(n) => env
+                .call_method(service, "onClipDelete", "(I)V", &[JValue::Int(n as i32)])
+                .map(|_| ()),
+            Effect::ClipClear => env
+                .call_method(service, "onClipClear", "()V", &[])
                 .map(|_| ()),
             Effect::ColorChanged(value) => env
                 .call_method(
@@ -456,6 +465,71 @@ pub extern "system" fn Java_com_swipeglide_Native_panelBound(
 ) -> jint {
     guard(-1, || match lock().as_ref() {
         Some(ui) => ui.kb.panel_bound(side),
+        None => -1,
+    })
+}
+
+/// Сколько записей в буфере обмена (их хранит Kotlin). `true` — число изменилось: перерисовать.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setClipCount(
+    _env: JNIEnv,
+    _class: JClass,
+    count: jint,
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.set_clip_count(count.max(0) as usize) as jboolean,
+        None => 0,
+    })
+}
+
+/// Открыта ли панель буфера обмена.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_clipOpen(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    guard(0, || match lock().as_ref() {
+        Some(ui) => ui.kb.clip_open() as jboolean,
+        None => 0,
+    })
+}
+
+/// Граница карточки записи `index` в px (0 — left, 1 — top, 2 — right, 3 — bottom); при `index` < 0 —
+/// граница всей панели буфера обмена. −1 — панель закрыта или такой карточки нет.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_clipCard(
+    _env: JNIEnv,
+    _class: JClass,
+    index: jint,
+    side: jint,
+) -> jint {
+    guard(-1, || match lock().as_ref() {
+        Some(ui) => {
+            let rect = if index < 0 {
+                ui.kb.clip_panel()
+            } else {
+                ui.kb.clip_card(index as usize)
+            };
+            match rect {
+                Some(r) => (match side {
+                    0 => r.left,
+                    1 => r.top,
+                    2 => r.right,
+                    _ => r.bottom,
+                })
+                .round() as jint,
+                None => -1,
+            }
+        }
+        None => -1,
+    })
+}
+
+/// Цвет подписей клавиатуры (ARGB): им Kotlin рисует текст записей буфера обмена.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_clipInk(_env: JNIEnv, _class: JClass) -> jint {
+    guard(-1, || match lock().as_ref() {
+        Some(ui) => ui.kb.text_color() as jint,
         None => -1,
     })
 }

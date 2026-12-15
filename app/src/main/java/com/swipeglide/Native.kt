@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.7 (15.12)
+// Версия: 1.8 (15.12)
 
 import android.graphics.Canvas
 
@@ -71,6 +71,19 @@ object Native {
 
     /** true — таймер повтора нужен и дальше. */
     @JvmStatic external fun tick(now: Long): Boolean
+
+    // Буфер обмена в меню: записи (текст, картинки) хранит ClipboardStore, Rust знает их число и места карточек.
+    /** Сколько записей в буфере (0…10). true — число изменилось, панель надо перерисовать. */
+    @JvmStatic external fun setClipCount(count: Int): Boolean
+
+    /** Открыта ли панель буфера обмена. */
+    @JvmStatic external fun clipOpen(): Boolean
+
+    /** Граница карточки записи index в px: side 0 — left, 1 — top, 2 — right, 3 — bottom; index < 0 — вся панель. −1 — нет. */
+    @JvmStatic external fun clipCard(index: Int, side: Int): Int
+
+    /** Цвет подписей клавиатуры (ARGB): им рисуется текст записей. */
+    @JvmStatic external fun clipInk(): Int
 
     // Цвет (0 — стандартный)
     @JvmStatic external fun setColor(color: Int)

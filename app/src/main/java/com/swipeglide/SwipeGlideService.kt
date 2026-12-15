@@ -1,6 +1,9 @@
 package com.swipeglide
-// Версия: 3.2 (15.12)
+// Версия: 3.3 (15.12)
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.inputmethodservice.InputMethodService
@@ -8,18 +11,26 @@ import android.inputmethodservice.InputMethodService.Insets
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import android.widget.Toast
 
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
- * [onFloatingChanged], [onFloatMoved], [openSettings], [checkForUpdate], [onColorChanged] и [onScaleChanged].
+ * [onFloatingChanged], [onFloatMoved], [openSettings], [checkForUpdate], [onColorChanged], [onScaleChanged],
+ * [onClipPaste], [onClipDelete] и [onClipClear].
+ *
+ * Буфер обмена (кнопка «📋» в меню): сервис следит за системным буфером и запоминает последние 10 записей —
+ * текст и картинки ([clipboard]); панель с карточками рисуют Rust и [ClipboardPanel].
  */
 class SwipeGlideService : InputMethodService() {
 
@@ -29,6 +40,17 @@ class SwipeGlideService : InputMethodService() {
     private val updater by lazy {
         Updater(this) { text -> if (text.isNotEmpty()) Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
     }
+
+    /** Буфер обмена клавиатуры: последние 10 записей (текст и картинки). */
+    val clipboard: ClipboardStore by lazy { ClipboardStore(this) }
+
+    private val clipManager by lazy { getSystemService(ClipboardManager::class.java) }
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Адрес картинки, которую уже забрали из системного буфера (чтобы не читать её при каждом показе клавиатуры).
+    private var lastImageUri: String? = null
+
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { captureClip() }
 
     // Когда в последний раз переключили плавающий режим кнопкой в меню (uptime, мс).
     private var floatSwitchedAt = -MODE_SWITCH_GRACE_MS
@@ -52,9 +74,13 @@ class SwipeGlideService : InputMethodService() {
         Thread { Dictionaries.load(app) }.start()
         // Личные слова (то, что пользователь набирал по буквам) — из файлов в Rust.
         UserWords.load(app)
+        // Буфер обмена: сохранённые записи с диска и слежение за системным буфером.
+        clipboard.load()
+        runCatching { clipManager?.addPrimaryClipChangedListener(clipListener) }
     }
 
     override fun onDestroy() {
+        runCatching { clipManager?.removePrimaryClipChangedListener(clipListener) }
         Prefs.unlisten(this, prefsListener)
         super.onDestroy()
     }
@@ -69,6 +95,7 @@ class SwipeGlideService : InputMethodService() {
         Native.setColor(Prefs.color(this))
         Native.setScale(Prefs.scale(this))
         keyboard = view
+        Native.setClipCount(clipboard.size())
         return view
     }
 
@@ -81,6 +108,9 @@ class SwipeGlideService : InputMethodService() {
         val posChanged = Native.setFloatPos(Prefs.floatX(this), Prefs.floatY(this))
         if (modeChanged || posChanged) keyboard?.onLayoutModeChanged()
         Native.setLearning(Prefs.learnWords(this) && canLearn(info))
+        // Скопированное, пока слушатель не работал, тоже попадает в буфер клавиатуры.
+        captureClip()
+        Native.setClipCount(clipboard.size())
         // Без информации о поле Enter всегда вставляет перевод строки.
         val imeOptions = info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION
         // Смена плавающего режима меняет окно клавиатуры, и приложение заново запускает ввод в том же
@@ -271,6 +301,99 @@ class SwipeGlideService : InputMethodService() {
         Prefs.setFloatPos(this, x, y)
     }
 
+    /** Буфер обмена изменился: Rust узнаёт число записей, клавиатура перерисовывается. */
+    private fun clipChanged() {
+        Native.setClipCount(clipboard.size())
+        keyboard?.invalidate()
+    }
+
+    /**
+     * Забрать то, что сейчас в системном буфере, в буфер клавиатуры: текст — сразу, картинку — копией
+     * в приватную папку (адрес из системного буфера живёт недолго). Помеченное приложением как
+     * конфиденциальное (пароли менеджеров паролей) не берётся.
+     */
+    private fun captureClip() {
+        val manager = clipManager ?: return
+        val clip = runCatching { manager.primaryClip }.getOrNull() ?: return
+        if (clip.itemCount == 0) return
+        val description = clip.description
+        if (description.extras?.getBoolean(EXTRA_IS_SENSITIVE, false) == true) return
+        val item = clip.getItemAt(0)
+        val uri = item.uri
+        if (uri != null && description.hasMimeType("image/*")) {
+            // Свой же адрес (картинку вернули в системный буфер при вставке) заново не копируем.
+            if (uri.authority == ClipboardProvider.AUTHORITY) return
+            val key = uri.toString()
+            if (key == lastImageUri) return
+            lastImageUri = key
+            val mime = (0 until description.mimeTypeCount)
+                .map { description.getMimeType(it) }
+                .firstOrNull { it.startsWith("image/") } ?: "image/png"
+            val resolver = contentResolver
+            // Чтение файла — не в главном потоке.
+            Thread {
+                val added = runCatching {
+                    val bytes = resolver.openInputStream(uri)?.use { ClipboardStore.readLimited(it) }
+                    bytes != null && clipboard.addImage(bytes, mime)
+                }.getOrDefault(false)
+                if (added) mainHandler.post { clipChanged() }
+            }.start()
+            return
+        }
+        val text = item.text?.toString() ?: return
+        lastImageUri = null
+        if (clipboard.addText(text)) clipChanged()
+    }
+
+    /** Карточку буфера обмена нажали (Rust уже закрыл панель): вставляем запись №n (0 — самая новая). */
+    fun onClipPaste(n: Int) {
+        val entry = clipboard.get(n) ?: return
+        val text = entry.text
+        if (text != null) commit(text) else pasteImage(entry)
+    }
+
+    /** Долгое нажатие на карточку: убираем запись №n. */
+    fun onClipDelete(n: Int) {
+        clipboard.remove(n)
+        clipChanged()
+    }
+
+    /** Кнопка очистки в панели буфера обмена: убираем все записи. */
+    fun onClipClear() {
+        clipboard.clear()
+        clipChanged()
+    }
+
+    /**
+     * Вставить картинку в поле ввода. Поле, которое принимает картинки, получает её сразу; для остальных
+     * картинка кладётся в системный буфер обмена, чтобы вставить её вручную.
+     */
+    private fun pasteImage(entry: ClipEntry) {
+        val name = entry.file ?: return
+        if (!clipboard.fileOf(entry).isFile) {
+            Toast.makeText(this, "Файл картинки не найден.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = ClipboardProvider.uriFor(name)
+        val mime = entry.mime ?: "image/png"
+        val connection = currentInputConnection
+        if (Build.VERSION.SDK_INT >= 25 && connection != null) {
+            val sent = runCatching {
+                val info = InputContentInfo(uri, ClipDescription("image", arrayOf(mime)))
+                connection.commitContent(info, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+            }.getOrDefault(false)
+            if (sent) return
+        }
+        runCatching {
+            clipManager?.setPrimaryClip(ClipData.newUri(contentResolver, "image", uri))
+            Toast.makeText(
+                this,
+                "Это поле не принимает картинки. Она лежит в буфере — вставьте через меню поля.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
     /** Запомнено новое слово: сохраняем личный словарь в файлы (вызывается из Rust). */
     fun onUserWordsChanged() {
         UserWords.save(applicationContext)
@@ -280,5 +403,8 @@ class SwipeGlideService : InputMethodService() {
         /** Столько после переключения режима повторный старт ввода считается его следствием (мс). */
         const val MODE_SWITCH_GRACE_MS = 2000L
         val NAV_BAR_COLOR: Int = Color.parseColor("#202124")
+
+        /** Приложение пометило скопированное как конфиденциальное (ClipDescription.EXTRA_IS_SENSITIVE, Android 13+). */
+        const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
     }
 }

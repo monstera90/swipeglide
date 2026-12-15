@@ -1,4 +1,4 @@
-// Версия: 2.5 (15.12)
+// Версия: 2.6 (15.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -35,6 +35,13 @@
 //! меню: даже если приложение после неё заново запустит ввод, `restart` оставляет меню открытым.
 //! В нижнем ряду правее «←» (и «↕») стоит кнопка со значком загрузки: она проверяет обновления
 //! приложения (`Effect::CheckUpdate`); на экране настроек такой кнопки больше нет.
+//!
+//! Буфер обмена: в нижнем ряду меню правее кнопки обновления стоит кнопка «📋». Она открывает панель
+//! буфера (`clip`) на месте кнопок меню: записи (до `CLIP_MAX`, самая новая первой) лежат карточками в
+//! две колонки по пять, номер записи — в `KeyKind::ClipItem`. Сами записи (текст и картинки) хранит
+//! Kotlin, он же рисует их содержимое поверх карточек; Rust знает только их число (`set_clip_count`)
+//! и места карточек (`clip_card`). Касание карточки — `Effect::ClipPaste`, долгое нажатие —
+//! `Effect::ClipDelete`, кнопка «🗑» слева над «←» — `Effect::ClipClear`. «←» закрывает панель.
 //!
 //! Плавающий режим: клавиатура — узкая панель (`panel_rect`) с ручкой сверху, которую можно
 //! перетащить в любое место окна клавиатуры. Окно клавиатуры в этом режиме выше самой панели
@@ -84,6 +91,10 @@ pub const FLOAT_MAX_WIDTH_DP: f32 = 480.0;
 pub const FLOAT_WIDTH_FRACTION: f32 = 0.9;
 /// Ширина кнопок «←» и «↺» в меню — десятые доли ширины клавиатуры (как у «ABC» / «?123»).
 const MENU_BUTTON_UNITS: f32 = 1.5;
+/// Сколько последних записей помнит буфер обмена.
+pub const CLIP_MAX: usize = 10;
+/// Карточек буфера в одной колонке (колонок две: 5 + 5 = `CLIP_MAX`).
+const CLIP_PER_COLUMN: usize = 5;
 /// Высота ручки над рядами клавиш (dp).
 pub const FLOAT_HANDLE_DP: f32 = 24.0;
 /// Какую долю высоты экрана занимает окно клавиатуры в плавающем режиме (место для перетаскивания).
@@ -218,6 +229,12 @@ pub enum Effect {
     ColorChanged(u32),
     /// Высоту клавиатуры изменили хвостиком (тысячные доли, 1000 — стандартная): Android сохраняет выбор.
     ScaleChanged(i32),
+    /// Карточку буфера обмена нажали: вставить запись №n (0 — самая новая) в поле ввода.
+    ClipPaste(usize),
+    /// Долгое нажатие на карточку буфера обмена: убрать запись №n.
+    ClipDelete(usize),
+    /// Кнопка очистки буфера обмена: убрать все записи.
+    ClipClear,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -314,6 +331,10 @@ pub struct Keyboard {
     floating: bool,
     /// В меню открыта палитра выбора цвета (вместо кнопок меню).
     palette: bool,
+    /// В меню открыт буфер обмена (вместо кнопок меню).
+    clip: bool,
+    /// Сколько записей сейчас в буфере обмена (0…`CLIP_MAX`); сами записи хранит Kotlin.
+    clip_count: usize,
     /// Состояние палитры выбора цвета.
     picker: color::Picker,
     /// Палец, ведущий по палитре: (id пальца, часть палитры — бегунок или круг).
@@ -384,6 +405,8 @@ impl Keyboard {
             menu: false,
             floating: false,
             palette: false,
+            clip: false,
+            clip_count: 0,
             picker: color::Picker::new(),
             picker_drag: None,
             theme: 0,
@@ -687,6 +710,50 @@ impl Keyboard {
         self.menu
     }
 
+    /// Число записей в буфере обмена (их хранит Kotlin). `true` — число изменилось: карточки
+    /// пересчитаны, панель надо перерисовать.
+    pub fn set_clip_count(&mut self, count: usize) -> bool {
+        let count = count.min(CLIP_MAX);
+        if count == self.clip_count {
+            return false;
+        }
+        self.clip_count = count;
+        if self.menu && self.clip {
+            self.rebuild_rects();
+        }
+        true
+    }
+
+    /// Открыта ли панель буфера обмена.
+    pub fn clip_open(&self) -> bool {
+        self.menu && self.clip
+    }
+
+    /// Вся область панели буфера обмена (px); `None` — панель закрыта.
+    pub fn clip_panel(&self) -> Option<Rect> {
+        if self.clip_open() {
+            self.clip_area()
+        } else {
+            None
+        }
+    }
+
+    /// Цвет подписей клавиатуры (ARGB): Kotlin рисует им текст записей на карточках.
+    pub fn text_color(&self) -> u32 {
+        color::palette(self.theme).text
+    }
+
+    /// Место карточки записи `i` (px); `None` — панель закрыта или такой записи нет.
+    pub fn clip_card(&self, i: usize) -> Option<Rect> {
+        if !self.clip_open() {
+            return None;
+        }
+        self.rects
+            .iter()
+            .find(|kr| kr.key.kind == KeyKind::ClipItem(i))
+            .map(|kr| kr.rect)
+    }
+
     /// Текущий язык раскладки.
     pub fn lang(&self) -> Lang {
         self.lang
@@ -771,6 +838,7 @@ impl Keyboard {
         self.symbols = false;
         self.menu = false;
         self.palette = false;
+        self.clip = false;
         self.shift = Shift::Off;
         self.ime_options = ime_options;
         self.rebuild_rects();
@@ -780,11 +848,12 @@ impl Keyboard {
     /// смены режима и т. п.): как `reset`, но открытое меню настроек, палитра и раскладка под ними
     /// остаются, чтобы пользователю не приходилось открывать меню заново.
     pub fn restart(&mut self, ime_options: i32) {
-        let (menu, palette, symbols) = (self.menu, self.palette, self.symbols);
+        let (menu, palette, clip, symbols) = (self.menu, self.palette, self.clip, self.symbols);
         self.reset(ime_options);
         if menu {
             self.menu = true;
             self.palette = palette;
+            self.clip = clip;
             self.symbols = symbols;
             self.rebuild_rects();
         }
@@ -847,7 +916,12 @@ impl Keyboard {
         if self.width <= 0.0 {
             return out;
         }
-        if self.palette {
+        if self.clip {
+            // «🗑» стоит в ряду над «←»; всё остальное место — карточки записей.
+            let above = self.letters.len().saturating_sub(2);
+            out.push(self.row_key(above, "🗑", KeyKind::ClipClear, 0.0, MENU_BUTTON_UNITS));
+            out.extend(self.clip_cards());
+        } else if self.palette {
             // Пиктограмма без подписи; стоит в ряду над «←».
             let above = self.letters.len().saturating_sub(2);
             out.push(self.row_key(above, "↺", KeyKind::ColorReset, 0.0, MENU_BUTTON_UNITS));
@@ -875,10 +949,69 @@ impl Keyboard {
                 }
                 let row = self.letters.len().saturating_sub(1);
                 out.push(self.menu_square_at(row, "", KeyKind::UpdateOpen, left));
+                // Буфер обмена: следующая квадратная кнопка в том же ряду.
+                out.push(self.menu_square_at(row, "📋", KeyKind::ClipOpen, left + step));
             }
         }
         // Нижний ряд: «←» той же ширины, что «ABC» / «?123» (вес 1.5 из 10).
         out.push(self.bottom_key("←", KeyKind::MenuBack, 0.0, MENU_BUTTON_UNITS));
+        out
+    }
+
+    /// Место под карточки буфера обмена: все ряды клавиатуры правее левой колонки кнопок.
+    /// `None` — клавиатура ещё без размеров или места нет.
+    fn clip_area(&self) -> Option<Rect> {
+        if self.width <= 0.0 {
+            return None;
+        }
+        let (ox, oy, kw) = self.board();
+        let gap = self.gap();
+        let rows_h = self.letters.len().max(1) as f32 * self.row_height();
+        let left = ox + kw / 10.0 * MENU_BUTTON_UNITS + gap;
+        let right = ox + kw - gap;
+        if right <= left || rows_h <= 0.0 {
+            return None;
+        }
+        let top = oy + self.v_pad();
+        Some(Rect {
+            left,
+            top,
+            right,
+            bottom: top + rows_h,
+        })
+    }
+
+    /// Карточки записей буфера обмена: две колонки по `CLIP_PER_COLUMN`, запись 0 — вверху слева,
+    /// дальше вниз по колонке, потом вторая колонка. Занимают все ряды клавиатуры правее левой
+    /// колонки кнопок.
+    fn clip_cards(&self) -> Vec<KeyRect> {
+        let mut out = Vec::new();
+        let Some(area) = self.clip_area() else {
+            return out;
+        };
+        let gap = self.gap();
+        let (left, top) = (area.left, area.top);
+        let cell_w = (area.right - area.left) / 2.0;
+        let cell_h = (area.bottom - area.top) / CLIP_PER_COLUMN as f32;
+        for i in 0..self.clip_count.min(CLIP_MAX) {
+            let (col, row) = (i / CLIP_PER_COLUMN, i % CLIP_PER_COLUMN);
+            let cell = Rect {
+                left: left + col as f32 * cell_w,
+                top: top + row as f32 * cell_h,
+                right: left + (col + 1) as f32 * cell_w,
+                bottom: top + (row + 1) as f32 * cell_h,
+            };
+            out.push(KeyRect {
+                key: Key::new("", KeyKind::ClipItem(i), 1.0),
+                hit: cell,
+                rect: Rect {
+                    left: cell.left + gap / 2.0,
+                    top: cell.top + gap / 2.0,
+                    right: cell.right - gap / 2.0,
+                    bottom: cell.bottom - gap / 2.0,
+                },
+            });
+        }
         out
     }
 
@@ -1097,6 +1230,8 @@ impl Keyboard {
                         | KeyKind::ColorOpen
                         | KeyKind::ResizeOpen
                         | KeyKind::UpdateOpen
+                        | KeyKind::ClipOpen
+                        | KeyKind::ClipItem(_)
                 ) {
                     palette.key
                 } else {
@@ -1243,7 +1378,9 @@ impl Keyboard {
                     if kind == KeyKind::Space {
                         self.space_anchor = Some((id, x));
                     }
-                    if self.rects[idx].key.alt.is_some() {
+                    if self.rects[idx].key.alt.is_some()
+                        || matches!(kind, KeyKind::ClipItem(_))
+                    {
                         self.long_press = Some((id, idx, now + LONG_PRESS_MS));
                         out.start_tick = true;
                     }
@@ -1464,6 +1601,15 @@ impl Keyboard {
 
     /// Долгое нажатие сработало: вводим дополнительный символ клавиши («ё», «ъ»).
     fn fire_long_press(&mut self, id: i32, idx: usize, fx: &mut Vec<Effect>) {
+        // Долгое нажатие на карточку буфера обмена убирает запись (касание при отпускании не вставит её).
+        if let Some(KeyKind::ClipItem(n)) = self.rects.get(idx).map(|kr| kr.key.kind) {
+            if self.pressed.iter().any(|p| p.0 == id && p.1 == idx) {
+                self.pressed.retain(|p| p.0 != id);
+                fx.push(Effect::Haptic);
+                fx.push(Effect::ClipDelete(n));
+            }
+            return;
+        }
         let alt = match self.rects.get(idx).and_then(|kr| kr.key.alt) {
             Some(alt) => alt,
             None => return,
@@ -1671,9 +1817,10 @@ impl Keyboard {
                 self.rebuild_rects();
             }
             KeyKind::MenuBack => {
-                // Из палитры — в меню, из меню — на раскладку знаков.
-                if self.palette {
+                // Из палитры и из буфера обмена — в меню, из меню — на раскладку знаков.
+                if self.palette || self.clip {
                     self.palette = false;
+                    self.clip = false;
                 } else {
                     self.menu = false;
                 }
@@ -1684,6 +1831,25 @@ impl Keyboard {
             }
             KeyKind::UpdateOpen => {
                 fx.push(Effect::CheckUpdate);
+            }
+            KeyKind::ClipOpen => {
+                self.clip = true;
+                self.palette = false;
+                self.rebuild_rects();
+            }
+            KeyKind::ClipClear => {
+                fx.push(Effect::ClipClear);
+            }
+            KeyKind::ClipItem(n) => {
+                // Запись вставляется, панель и меню закрываются: назад к буквам.
+                self.typed.clear();
+                self.space_after = None;
+                self.swiped = None;
+                self.menu = false;
+                self.clip = false;
+                self.symbols = false;
+                self.rebuild_rects();
+                fx.push(Effect::ClipPaste(n));
             }
             KeyKind::ColorOpen => {
                 self.palette = true;
@@ -3321,5 +3487,124 @@ mod tests {
         let o = k.touch(TouchAction::Cancel, 1, 0.0, 0.0, 10, &mut fx);
         assert!(o.relayout);
         assert!(fx.contains(&Effect::ScaleChanged(1250)));
+    }
+    // ---------------------------------------------------------------- буфер обмена
+
+    /// Клавиатура с открытой панелью буфера обмена и `n` записями.
+    fn kb_clip(n: usize) -> Keyboard {
+        let mut k = kb();
+        open_menu(&mut k);
+        k.set_clip_count(n);
+        tap_kind(&mut k, KeyKind::ClipOpen);
+        assert!(k.clip_open());
+        k
+    }
+
+    #[test]
+    fn clip_button_is_a_square_after_update_in_the_bottom_row_and_opens_the_panel() {
+        let mut k = kb();
+        open_menu(&mut k);
+        let toggle = rect_of(&k, KeyKind::FloatToggle);
+        let update = rect_of(&k, KeyKind::UpdateOpen);
+        let clip = rect_of(&k, KeyKind::ClipOpen);
+        assert!((clip.right - clip.left - (toggle.right - toggle.left)).abs() < 1e-3);
+        assert!(clip.left > update.right && (clip.top - update.top).abs() < 1e-3);
+        assert!(!k.clip_open());
+
+        let fx = tap_kind(&mut k, KeyKind::ClipOpen);
+        assert!(k.clip_open() && k.menu_open());
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_) | Effect::SendKey(_))));
+        // Кнопок меню в панели нет: остались «🗑» и «←».
+        assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::FloatToggle));
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::ClipClear));
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::MenuBack));
+
+        // В плавающем режиме кнопка тоже есть и стоит правее кнопки обновления.
+        let mut f = kb_floating();
+        tap(&mut f, "?123");
+        tap(&mut f, "⚙");
+        let update = rect_of(&f, KeyKind::UpdateOpen);
+        let clip = rect_of(&f, KeyKind::ClipOpen);
+        assert!(clip.left > update.right);
+    }
+
+    #[test]
+    fn clip_panel_shows_up_to_ten_cards_in_two_columns() {
+        let k = kb_clip(10);
+        let cards: Vec<Rect> = (0..CLIP_MAX).filter_map(|i| k.clip_card(i)).collect();
+        assert_eq!(cards.len(), 10);
+        // Запись 0 — вверху слева, 1 — под ней, 5 — вверху второй колонки.
+        assert!(cards[1].top > cards[0].bottom - 1e-3 && (cards[1].left - cards[0].left).abs() < 1e-3);
+        assert!(cards[5].left > cards[0].right && (cards[5].top - cards[0].top).abs() < 1e-3);
+        // Карточки не залезают на левую колонку кнопок.
+        let back = rect_of(&k, KeyKind::MenuBack);
+        assert!(cards.iter().all(|c| c.left > back.right));
+        let panel = k.clip_panel().expect("область панели");
+        assert!(cards.iter().all(|c| c.left >= panel.left && c.right <= panel.right));
+        // Больше десяти не бывает.
+        let mut k = kb_clip(3);
+        assert!(k.set_clip_count(25));
+        assert!(k.clip_card(9).is_some() && k.clip_card(10).is_none());
+        // Пустой буфер — карточек нет, а область панели есть.
+        assert!(k.set_clip_count(0));
+        assert!(k.clip_card(0).is_none() && k.clip_panel().is_some());
+    }
+
+    #[test]
+    fn tapping_a_clip_card_pastes_it_and_returns_to_letters() {
+        let mut k = kb_clip(4);
+        let (x, y) = {
+            let r = k.clip_card(2).unwrap();
+            ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0)
+        };
+        let (fx, _) = tap_at(&mut k, x, y);
+        assert!(fx.contains(&Effect::ClipPaste(2)));
+        assert!(!k.menu_open() && !k.clip_open());
+        assert!(k.rects.iter().any(|r| r.key.label == "q" || r.key.label == "й"));
+    }
+
+    #[test]
+    fn long_press_on_a_clip_card_deletes_it_and_keeps_the_panel() {
+        let mut k = kb_clip(4);
+        let (x, y) = {
+            let r = k.clip_card(1).unwrap();
+            ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0)
+        };
+        let mut fx = Vec::new();
+        let o = k.touch(TouchAction::Down, 1, x, y, 1000, &mut fx);
+        assert!(o.start_tick);
+        fx.clear();
+        k.tick(1000 + LONG_PRESS_MS, &mut fx);
+        assert!(fx.contains(&Effect::ClipDelete(1)));
+        fx.clear();
+        k.touch(TouchAction::Up, 1, x, y, 1500, &mut fx);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::ClipPaste(_))), "после удаления не вставляем");
+        assert!(k.clip_open());
+        // Kotlin убрал запись и сообщил новое число: карточек стало меньше.
+        assert!(k.set_clip_count(3));
+        assert!(k.clip_card(2).is_some() && k.clip_card(3).is_none());
+    }
+
+    #[test]
+    fn clip_clear_button_asks_to_clear_and_back_returns_to_menu_then_symbols() {
+        let mut k = kb_clip(2);
+        let fx = tap_kind(&mut k, KeyKind::ClipClear);
+        assert!(fx.contains(&Effect::ClipClear));
+        assert!(k.clip_open(), "панель остаётся открытой");
+
+        tap_kind(&mut k, KeyKind::MenuBack);
+        assert!(k.menu_open() && !k.clip_open());
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::FloatToggle));
+        tap_kind(&mut k, KeyKind::MenuBack);
+        assert!(!k.menu_open());
+    }
+
+    #[test]
+    fn clip_panel_survives_restart_but_not_reset() {
+        let mut k = kb_clip(3);
+        k.restart(0);
+        assert!(k.clip_open() && k.clip_card(0).is_some());
+        k.reset(0);
+        assert!(!k.clip_open() && !k.menu_open());
     }
 }

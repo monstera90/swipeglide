@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Версия: 1.1 (15.12) -->
+<!-- Версия: 1.2 (15.12) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Самообновление: проверка релиза на GitHub и установка скачанного APK -->
@@ -33,6 +33,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- Картинки буфера обмена клавиатуры: отдаются приложениям временным разрешением на адрес
+             (вставка картинки в поле ввода), снаружи провайдер закрыт -->
+        <provider
+            android:name=".ClipboardProvider"
+            android:authorities="com.swipeglide.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <!-- Ответы системного установщика при самообновлении -->
         <receiver
