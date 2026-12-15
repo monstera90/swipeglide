@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.0 (15.12)
+// Версия: 1.1 (15.12)
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -19,7 +19,8 @@ import android.util.LruCache
  * Содержимое карточек буфера обмена. Карточки (фон, касания, долгое нажатие) и их места считает Rust:
  * [Native.clipCard] отдаёт границы карточки записи, а здесь поверх фона рисуется то, что в записи —
  * несколько строк текста или миниатюра картинки с подписью. Рисуется только при открытой панели
- * ([Native.clipOpen]).
+ * ([Native.clipOpen]). Так же, но по карточкам панели шаблонов ([Native.tmplCard]), рисуются их тексты
+ * ([drawTemplates]).
  */
 class ClipboardPanel(context: Context) {
 
@@ -38,32 +39,51 @@ class ClipboardPanel(context: Context) {
     private val spaces = Regex("\\s+")
 
     fun draw(canvas: Canvas, store: ClipboardStore) {
-        val ink = Native.clipInk()
-        textPaint.color = ink
-        hintPaint.color = (ink and 0x00FFFFFF) or (0x99 shl 24)
-
+        setInk()
         val entries = store.snapshot()
         if (entries.isEmpty()) {
-            drawEmpty(canvas)
+            drawEmpty(canvas, templates = false)
             return
         }
         for (i in entries.indices) {
-            if (!readBounds(i)) continue
+            if (!readBounds(i, templates = false)) continue
             val entry = entries[i]
-            if (entry.isImage) drawImage(canvas, store, entry) else drawText(canvas, entry)
+            if (entry.isImage) drawImage(canvas, store, entry) else drawText(canvas, entry.text)
         }
     }
 
-    /** Границы карточки записи `index` в [cell]; `false` — карточки нет. */
-    private fun readBounds(index: Int): Boolean {
-        val left = Native.clipCard(index, 0)
+    /** Тексты шаблонов на карточках панели шаблонов (номер карточки — номер шаблона). */
+    fun drawTemplates(canvas: Canvas, texts: List<String>) {
+        setInk()
+        if (texts.isEmpty()) {
+            drawEmpty(canvas, templates = true)
+            return
+        }
+        for (i in texts.indices) {
+            if (!readBounds(i, templates = true)) continue
+            drawText(canvas, texts[i])
+        }
+    }
+
+    private fun setInk() {
+        val ink = Native.clipInk()
+        textPaint.color = ink
+        hintPaint.color = (ink and 0x00FFFFFF) or (0x99 shl 24)
+    }
+
+    /** Границы карточки `index` буфера обмена (или шаблона) в [cell]; `false` — карточки нет. */
+    private fun readBounds(index: Int, templates: Boolean): Boolean {
+        val left = bound(index, 0, templates)
         if (left < 0) return false
-        cell.set(left, Native.clipCard(index, 1), Native.clipCard(index, 2), Native.clipCard(index, 3))
+        cell.set(left, bound(index, 1, templates), bound(index, 2, templates), bound(index, 3, templates))
         return cell.width() > 0 && cell.height() > 0
     }
 
-    private fun drawText(canvas: Canvas, entry: ClipEntry) {
-        val text = (entry.text ?: return).take(PREVIEW_CHARS).replace(spaces, " ").trim()
+    private fun bound(index: Int, side: Int, templates: Boolean): Int =
+        if (templates) Native.tmplCard(index, side) else Native.clipCard(index, side)
+
+    private fun drawText(canvas: Canvas, source: String?) {
+        val text = (source ?: return).take(PREVIEW_CHARS).replace(spaces, " ").trim()
         if (text.isEmpty()) return
         val padX = (8 * density).toInt()
         val padY = (3 * density).toInt()
@@ -135,18 +155,24 @@ class ClipboardPanel(context: Context) {
         return bitmap
     }
 
-    /** Буфер пуст: подсказка по центру области панели. */
-    private fun drawEmpty(canvas: Canvas) {
-        val left = Native.clipCard(-1, 0)
+    /** Буфер (или список шаблонов) пуст: подсказка по центру области панели. */
+    private fun drawEmpty(canvas: Canvas, templates: Boolean) {
+        val left = bound(-1, 0, templates)
         if (left < 0) return
-        val top = Native.clipCard(-1, 1)
-        val right = Native.clipCard(-1, 2)
-        val bottom = Native.clipCard(-1, 3)
+        val top = bound(-1, 1, templates)
+        val right = bound(-1, 2, templates)
+        val bottom = bound(-1, 3, templates)
         val pad = (12 * density).toInt()
         val width = right - left - pad * 2
         if (width <= 0) return
-        val text = "Здесь будут последние ${ClipboardStore.MAX} скопированных текстов и картинок.\n" +
-            "Нажать — вставить, удержать — удалить."
+        val text = if (templates) {
+            "Здесь будут ваши шаблоны сообщений (до ${TemplateStore.MAX}).\n" +
+                "Нажать — вставить, удержать — изменить.\n" +
+                "Кнопка «＋» слева — добавить шаблон."
+        } else {
+            "Здесь будут последние ${ClipboardStore.MAX} скопированных текстов и картинок.\n" +
+                "Нажать — вставить, удержать — удалить."
+        }
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, hintPaint, width)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .build()

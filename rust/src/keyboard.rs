@@ -1,4 +1,4 @@
-// Версия: 2.6 (15.12)
+// Версия: 2.7 (15.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -42,6 +42,13 @@
 //! Kotlin, он же рисует их содержимое поверх карточек; Rust знает только их число (`set_clip_count`)
 //! и места карточек (`clip_card`). Касание карточки — `Effect::ClipPaste`, долгое нажатие —
 //! `Effect::ClipDelete`, кнопка «🗑» слева над «←» — `Effect::ClipClear`. «←» закрывает панель.
+//!
+//! Шаблоны: в нижнем ряду меню правее кнопки буфера стоит кнопка «📝». Она открывает панель
+//! шаблонов (`tmpl`) — такую же по виду, как буфер обмена: карточки в две колонки по пять
+//! (`KeyKind::TemplateItem`), число шаблонов Rust узнаёт от Kotlin (`set_tmpl_count`), тексты хранит
+//! и рисует Kotlin. Касание карточки — `Effect::TemplatePaste`, долгое нажатие — `Effect::TemplateEdit`
+//! (редактор с кнопками «Сохранить» и «Удалить»), кнопка «＋» слева над «←» — `Effect::TemplateAdd`
+//! (редактор нового шаблона). «←» закрывает панель.
 //!
 //! Плавающий режим: клавиатура — узкая панель (`panel_rect`) с ручкой сверху, которую можно
 //! перетащить в любое место окна клавиатуры. Окно клавиатуры в этом режиме выше самой панели
@@ -95,6 +102,8 @@ const MENU_BUTTON_UNITS: f32 = 1.5;
 pub const CLIP_MAX: usize = 10;
 /// Карточек буфера в одной колонке (колонок две: 5 + 5 = `CLIP_MAX`).
 const CLIP_PER_COLUMN: usize = 5;
+/// Сколько шаблонов помещается в панель (те же две колонки по пять).
+pub const TEMPLATE_MAX: usize = 10;
 /// Высота ручки над рядами клавиш (dp).
 pub const FLOAT_HANDLE_DP: f32 = 24.0;
 /// Какую долю высоты экрана занимает окно клавиатуры в плавающем режиме (место для перетаскивания).
@@ -235,6 +244,12 @@ pub enum Effect {
     ClipDelete(usize),
     /// Кнопка очистки буфера обмена: убрать все записи.
     ClipClear,
+    /// Карточку шаблона нажали: вставить шаблон №n (0 — первый) в поле ввода.
+    TemplatePaste(usize),
+    /// Долгое нажатие на карточку шаблона: открыть редактор шаблона №n.
+    TemplateEdit(usize),
+    /// Кнопка «＋» в панели шаблонов: открыть редактор нового шаблона.
+    TemplateAdd,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -335,6 +350,10 @@ pub struct Keyboard {
     clip: bool,
     /// Сколько записей сейчас в буфере обмена (0…`CLIP_MAX`); сами записи хранит Kotlin.
     clip_count: usize,
+    /// В меню открыта панель шаблонов (вместо кнопок меню).
+    tmpl: bool,
+    /// Сколько шаблонов сейчас сохранено (0…`TEMPLATE_MAX`); сами тексты хранит Kotlin.
+    tmpl_count: usize,
     /// Состояние палитры выбора цвета.
     picker: color::Picker,
     /// Палец, ведущий по палитре: (id пальца, часть палитры — бегунок или круг).
@@ -407,6 +426,8 @@ impl Keyboard {
             palette: false,
             clip: false,
             clip_count: 0,
+            tmpl: false,
+            tmpl_count: 0,
             picker: color::Picker::new(),
             picker_drag: None,
             theme: 0,
@@ -738,6 +759,45 @@ impl Keyboard {
         }
     }
 
+    /// Число шаблонов (их хранит Kotlin). `true` — число изменилось: карточки пересчитаны,
+    /// панель надо перерисовать.
+    pub fn set_tmpl_count(&mut self, count: usize) -> bool {
+        let count = count.min(TEMPLATE_MAX);
+        if count == self.tmpl_count {
+            return false;
+        }
+        self.tmpl_count = count;
+        if self.menu && self.tmpl {
+            self.rebuild_rects();
+        }
+        true
+    }
+
+    /// Открыта ли панель шаблонов.
+    pub fn tmpl_open(&self) -> bool {
+        self.menu && self.tmpl
+    }
+
+    /// Вся область панели шаблонов (px); `None` — панель закрыта.
+    pub fn tmpl_panel(&self) -> Option<Rect> {
+        if self.tmpl_open() {
+            self.clip_area()
+        } else {
+            None
+        }
+    }
+
+    /// Место карточки шаблона `i` (px); `None` — панель закрыта или такого шаблона нет.
+    pub fn tmpl_card(&self, i: usize) -> Option<Rect> {
+        if !self.tmpl_open() {
+            return None;
+        }
+        self.rects
+            .iter()
+            .find(|kr| kr.key.kind == KeyKind::TemplateItem(i))
+            .map(|kr| kr.rect)
+    }
+
     /// Цвет подписей клавиатуры (ARGB): Kotlin рисует им текст записей на карточках.
     pub fn text_color(&self) -> u32 {
         color::palette(self.theme).text
@@ -839,6 +899,7 @@ impl Keyboard {
         self.menu = false;
         self.palette = false;
         self.clip = false;
+        self.tmpl = false;
         self.shift = Shift::Off;
         self.ime_options = ime_options;
         self.rebuild_rects();
@@ -848,12 +909,14 @@ impl Keyboard {
     /// смены режима и т. п.): как `reset`, но открытое меню настроек, палитра и раскладка под ними
     /// остаются, чтобы пользователю не приходилось открывать меню заново.
     pub fn restart(&mut self, ime_options: i32) {
-        let (menu, palette, clip, symbols) = (self.menu, self.palette, self.clip, self.symbols);
+        let (menu, palette, clip, tmpl, symbols) =
+            (self.menu, self.palette, self.clip, self.tmpl, self.symbols);
         self.reset(ime_options);
         if menu {
             self.menu = true;
             self.palette = palette;
             self.clip = clip;
+            self.tmpl = tmpl;
             self.symbols = symbols;
             self.rebuild_rects();
         }
@@ -921,6 +984,11 @@ impl Keyboard {
             let above = self.letters.len().saturating_sub(2);
             out.push(self.row_key(above, "🗑", KeyKind::ClipClear, 0.0, MENU_BUTTON_UNITS));
             out.extend(self.clip_cards());
+        } else if self.tmpl {
+            // «＋» стоит в ряду над «←»; всё остальное место — карточки шаблонов.
+            let above = self.letters.len().saturating_sub(2);
+            out.push(self.row_key(above, "＋", KeyKind::TemplateAdd, 0.0, MENU_BUTTON_UNITS));
+            out.extend(self.panel_cards(self.tmpl_count.min(TEMPLATE_MAX), KeyKind::TemplateItem));
         } else if self.palette {
             // Пиктограмма без подписи; стоит в ряду над «←».
             let above = self.letters.len().saturating_sub(2);
@@ -951,6 +1019,8 @@ impl Keyboard {
                 out.push(self.menu_square_at(row, "", KeyKind::UpdateOpen, left));
                 // Буфер обмена: следующая квадратная кнопка в том же ряду.
                 out.push(self.menu_square_at(row, "📋", KeyKind::ClipOpen, left + step));
+                // Шаблоны сообщений: следом за буфером обмена.
+                out.push(self.menu_square_at(row, "📝", KeyKind::TemplateOpen, left + step * 2.0));
             }
         }
         // Нижний ряд: «←» той же ширины, что «ABC» / «?123» (вес 1.5 из 10).
@@ -985,6 +1055,12 @@ impl Keyboard {
     /// дальше вниз по колонке, потом вторая колонка. Занимают все ряды клавиатуры правее левой
     /// колонки кнопок.
     fn clip_cards(&self) -> Vec<KeyRect> {
+        self.panel_cards(self.clip_count.min(CLIP_MAX), KeyKind::ClipItem)
+    }
+
+    /// Карточки панели (буфер обмена или шаблоны): `count` штук, две колонки по `CLIP_PER_COLUMN`;
+    /// `kind` по номеру карточки даёт вид клавиши.
+    fn panel_cards(&self, count: usize, kind: fn(usize) -> KeyKind) -> Vec<KeyRect> {
         let mut out = Vec::new();
         let Some(area) = self.clip_area() else {
             return out;
@@ -993,7 +1069,7 @@ impl Keyboard {
         let (left, top) = (area.left, area.top);
         let cell_w = (area.right - area.left) / 2.0;
         let cell_h = (area.bottom - area.top) / CLIP_PER_COLUMN as f32;
-        for i in 0..self.clip_count.min(CLIP_MAX) {
+        for i in 0..count {
             let (col, row) = (i / CLIP_PER_COLUMN, i % CLIP_PER_COLUMN);
             let cell = Rect {
                 left: left + col as f32 * cell_w,
@@ -1002,7 +1078,7 @@ impl Keyboard {
                 bottom: top + (row + 1) as f32 * cell_h,
             };
             out.push(KeyRect {
-                key: Key::new("", KeyKind::ClipItem(i), 1.0),
+                key: Key::new("", kind(i), 1.0),
                 hit: cell,
                 rect: Rect {
                     left: cell.left + gap / 2.0,
@@ -1232,6 +1308,8 @@ impl Keyboard {
                         | KeyKind::UpdateOpen
                         | KeyKind::ClipOpen
                         | KeyKind::ClipItem(_)
+                        | KeyKind::TemplateOpen
+                        | KeyKind::TemplateItem(_)
                 ) {
                     palette.key
                 } else {
@@ -1379,7 +1457,7 @@ impl Keyboard {
                         self.space_anchor = Some((id, x));
                     }
                     if self.rects[idx].key.alt.is_some()
-                        || matches!(kind, KeyKind::ClipItem(_))
+                        || matches!(kind, KeyKind::ClipItem(_) | KeyKind::TemplateItem(_))
                     {
                         self.long_press = Some((id, idx, now + LONG_PRESS_MS));
                         out.start_tick = true;
@@ -1610,6 +1688,15 @@ impl Keyboard {
             }
             return;
         }
+        // Долгое нажатие на карточку шаблона открывает её редактор (и тоже не вставляет шаблон).
+        if let Some(KeyKind::TemplateItem(n)) = self.rects.get(idx).map(|kr| kr.key.kind) {
+            if self.pressed.iter().any(|p| p.0 == id && p.1 == idx) {
+                self.pressed.retain(|p| p.0 != id);
+                fx.push(Effect::Haptic);
+                fx.push(Effect::TemplateEdit(n));
+            }
+            return;
+        }
         let alt = match self.rects.get(idx).and_then(|kr| kr.key.alt) {
             Some(alt) => alt,
             None => return,
@@ -1817,10 +1904,11 @@ impl Keyboard {
                 self.rebuild_rects();
             }
             KeyKind::MenuBack => {
-                // Из палитры и из буфера обмена — в меню, из меню — на раскладку знаков.
-                if self.palette || self.clip {
+                // Из палитры, буфера обмена и шаблонов — в меню, из меню — на раскладку знаков.
+                if self.palette || self.clip || self.tmpl {
                     self.palette = false;
                     self.clip = false;
+                    self.tmpl = false;
                 } else {
                     self.menu = false;
                 }
@@ -1834,8 +1922,29 @@ impl Keyboard {
             }
             KeyKind::ClipOpen => {
                 self.clip = true;
+                self.tmpl = false;
                 self.palette = false;
                 self.rebuild_rects();
+            }
+            KeyKind::TemplateOpen => {
+                self.tmpl = true;
+                self.clip = false;
+                self.palette = false;
+                self.rebuild_rects();
+            }
+            KeyKind::TemplateAdd => {
+                fx.push(Effect::TemplateAdd);
+            }
+            KeyKind::TemplateItem(n) => {
+                // Шаблон вставляется, панель и меню закрываются: назад к буквам.
+                self.typed.clear();
+                self.space_after = None;
+                self.swiped = None;
+                self.menu = false;
+                self.tmpl = false;
+                self.symbols = false;
+                self.rebuild_rects();
+                fx.push(Effect::TemplatePaste(n));
             }
             KeyKind::ClipClear => {
                 fx.push(Effect::ClipClear);
@@ -3488,6 +3597,111 @@ mod tests {
         assert!(o.relayout);
         assert!(fx.contains(&Effect::ScaleChanged(1250)));
     }
+    // ---------------------------------------------------------------- шаблоны
+
+    /// Клавиатура с открытой панелью шаблонов и `n` шаблонами.
+    fn kb_tmpl(n: usize) -> Keyboard {
+        let mut k = kb();
+        open_menu(&mut k);
+        k.set_tmpl_count(n);
+        tap_kind(&mut k, KeyKind::TemplateOpen);
+        assert!(k.tmpl_open());
+        k
+    }
+
+    #[test]
+    fn template_button_is_a_square_after_clip_in_the_bottom_row_and_opens_the_panel() {
+        let mut k = kb();
+        open_menu(&mut k);
+        let toggle = rect_of(&k, KeyKind::FloatToggle);
+        let clip = rect_of(&k, KeyKind::ClipOpen);
+        let tmpl = rect_of(&k, KeyKind::TemplateOpen);
+        assert!((tmpl.right - tmpl.left - (toggle.right - toggle.left)).abs() < 1e-3);
+        assert!(tmpl.left > clip.right && (tmpl.top - clip.top).abs() < 1e-3);
+        assert!(tmpl.right <= k.width);
+        assert!(!k.tmpl_open());
+
+        let fx = tap_kind(&mut k, KeyKind::TemplateOpen);
+        assert!(k.tmpl_open() && k.menu_open() && !k.clip_open());
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_) | Effect::SendKey(_))));
+        assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::FloatToggle));
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::TemplateAdd));
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::MenuBack));
+
+        // В плавающем режиме кнопка тоже есть и стоит правее кнопки буфера.
+        let mut f = kb_floating();
+        tap(&mut f, "?123");
+        tap(&mut f, "⚙");
+        let clip = rect_of(&f, KeyKind::ClipOpen);
+        let tmpl = rect_of(&f, KeyKind::TemplateOpen);
+        assert!(tmpl.left > clip.right);
+    }
+
+    #[test]
+    fn template_panel_shows_up_to_ten_cards_and_caps_the_count() {
+        let mut k = kb_tmpl(10);
+        let cards: Vec<Rect> = (0..TEMPLATE_MAX).filter_map(|i| k.tmpl_card(i)).collect();
+        assert_eq!(cards.len(), TEMPLATE_MAX);
+        assert!(k.set_tmpl_count(25));
+        assert!(k.tmpl_card(9).is_some() && k.tmpl_card(10).is_none());
+        assert!(k.set_tmpl_count(0));
+        assert!(k.tmpl_card(0).is_none() && k.tmpl_panel().is_some());
+        // Карточек буфера обмена в этой панели нет.
+        assert!(k.rects.iter().all(|r| !matches!(r.key.kind, KeyKind::ClipItem(_))));
+    }
+
+    #[test]
+    fn tapping_a_template_card_pastes_it_and_returns_to_letters() {
+        let mut k = kb_tmpl(4);
+        let (x, y) = {
+            let r = k.tmpl_card(2).unwrap();
+            (r.center_x(), r.center_y())
+        };
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y, 10, &mut fx);
+        assert!(fx.contains(&Effect::TemplatePaste(2)));
+        assert!(!k.menu_open() && !k.tmpl_open());
+    }
+
+    #[test]
+    fn long_press_on_a_template_card_opens_the_editor_and_does_not_paste() {
+        let mut k = kb_tmpl(4);
+        let (x, y) = {
+            let r = k.tmpl_card(1).unwrap();
+            (r.center_x(), r.center_y())
+        };
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.tick(LONG_PRESS_MS + 1, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y, LONG_PRESS_MS + 20, &mut fx);
+        assert!(fx.contains(&Effect::TemplateEdit(1)));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::TemplatePaste(_))));
+        assert!(k.tmpl_open());
+    }
+
+    #[test]
+    fn template_add_button_asks_for_the_editor_and_back_returns_to_menu_then_symbols() {
+        let mut k = kb_tmpl(2);
+        let fx = tap_kind(&mut k, KeyKind::TemplateAdd);
+        assert!(fx.contains(&Effect::TemplateAdd));
+        assert!(k.tmpl_open(), "панель остаётся открытой");
+
+        tap_kind(&mut k, KeyKind::MenuBack);
+        assert!(k.menu_open() && !k.tmpl_open());
+        tap_kind(&mut k, KeyKind::MenuBack);
+        assert!(!k.menu_open());
+    }
+
+    #[test]
+    fn template_panel_survives_restart_but_not_reset() {
+        let mut k = kb_tmpl(3);
+        k.restart(0);
+        assert!(k.tmpl_open() && k.tmpl_card(0).is_some());
+        k.reset(0);
+        assert!(!k.tmpl_open() && !k.menu_open());
+    }
+
     // ---------------------------------------------------------------- буфер обмена
 
     /// Клавиатура с открытой панелью буфера обмена и `n` записями.

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.8 (15.12)
+// Версия: 1.9 (15.12)
 
 import android.graphics.Canvas
 
@@ -84,6 +84,16 @@ object Native {
 
     /** Цвет подписей клавиатуры (ARGB): им рисуется текст записей. */
     @JvmStatic external fun clipInk(): Int
+
+    // Шаблоны сообщений в меню: тексты хранит TemplateStore, Rust знает их число и места карточек.
+    /** Сколько шаблонов сохранено (0…10). true — число изменилось, панель надо перерисовать. */
+    @JvmStatic external fun setTmplCount(count: Int): Boolean
+
+    /** Открыта ли панель шаблонов. */
+    @JvmStatic external fun tmplOpen(): Boolean
+
+    /** Граница карточки шаблона index в px: side 0 — left, 1 — top, 2 — right, 3 — bottom; index < 0 — вся панель. −1 — нет. */
+    @JvmStatic external fun tmplCard(index: Int, side: Int): Int
 
     // Цвет (0 — стандартный)
     @JvmStatic external fun setColor(color: Int)

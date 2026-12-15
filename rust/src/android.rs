@@ -1,4 +1,4 @@
-// Версия: 2.3 (15.12)
+// Версия: 2.4 (15.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -153,6 +153,15 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                 .map(|_| ()),
             Effect::ClipClear => env
                 .call_method(service, "onClipClear", "()V", &[])
+                .map(|_| ()),
+            Effect::TemplatePaste(n) => env
+                .call_method(service, "onTemplatePaste", "(I)V", &[JValue::Int(n as i32)])
+                .map(|_| ()),
+            Effect::TemplateEdit(n) => env
+                .call_method(service, "onTemplateEdit", "(I)V", &[JValue::Int(n as i32)])
+                .map(|_| ()),
+            Effect::TemplateAdd => env
+                .call_method(service, "onTemplateAdd", "()V", &[])
                 .map(|_| ()),
             Effect::ColorChanged(value) => env
                 .call_method(
@@ -509,6 +518,62 @@ pub extern "system" fn Java_com_swipeglide_Native_clipCard(
                 ui.kb.clip_panel()
             } else {
                 ui.kb.clip_card(index as usize)
+            };
+            match rect {
+                Some(r) => (match side {
+                    0 => r.left,
+                    1 => r.top,
+                    2 => r.right,
+                    _ => r.bottom,
+                })
+                .round() as jint,
+                None => -1,
+            }
+        }
+        None => -1,
+    })
+}
+
+/// Сколько шаблонов сохранено (их хранит Kotlin). `true` — число изменилось: перерисовать.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setTmplCount(
+    _env: JNIEnv,
+    _class: JClass,
+    count: jint,
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.set_tmpl_count(count.max(0) as usize) as jboolean,
+        None => 0,
+    })
+}
+
+/// Открыта ли панель шаблонов.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_tmplOpen(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    guard(0, || match lock().as_ref() {
+        Some(ui) => ui.kb.tmpl_open() as jboolean,
+        None => 0,
+    })
+}
+
+/// Граница карточки шаблона `index` в px (0 — left, 1 — top, 2 — right, 3 — bottom); при `index` < 0 —
+/// граница всей панели шаблонов. −1 — панель закрыта или такой карточки нет.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_tmplCard(
+    _env: JNIEnv,
+    _class: JClass,
+    index: jint,
+    side: jint,
+) -> jint {
+    guard(-1, || match lock().as_ref() {
+        Some(ui) => {
+            let rect = if index < 0 {
+                ui.kb.tmpl_panel()
+            } else {
+                ui.kb.tmpl_card(index as usize)
             };
             match rect {
                 Some(r) => (match side {

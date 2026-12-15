@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.4 (15.12)
+// Версия: 1.5 (15.12)
 
 import android.content.Context
 import android.graphics.Canvas
@@ -16,7 +16,7 @@ import android.view.WindowManager
  */
 class KeyboardView(context: Context, private val service: SwipeGlideService) : View(context) {
 
-    // Содержимое карточек буфера обмена рисуется поверх того, что нарисовал Rust.
+    // Содержимое карточек буфера обмена и шаблонов рисуется поверх того, что нарисовал Rust.
     private val clipPanel = ClipboardPanel(context)
 
     private val ticker = object : Runnable {
@@ -128,6 +128,7 @@ class KeyboardView(context: Context, private val service: SwipeGlideService) : V
     override fun onDraw(canvas: Canvas) {
         Native.draw(canvas)
         if (Native.clipOpen()) clipPanel.draw(canvas, service.clipboard)
+        if (Native.tmplOpen()) clipPanel.drawTemplates(canvas, service.templates.snapshot())
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.3 (15.12)
+// Версия: 3.4 (15.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -27,10 +27,13 @@ import android.widget.Toast
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
  * [onFloatingChanged], [onFloatMoved], [openSettings], [checkForUpdate], [onColorChanged], [onScaleChanged],
- * [onClipPaste], [onClipDelete] и [onClipClear].
+ * [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
  *
  * Буфер обмена (кнопка «📋» в меню): сервис следит за системным буфером и запоминает последние 10 записей —
  * текст и картинки ([clipboard]); панель с карточками рисуют Rust и [ClipboardPanel].
+ *
+ * Шаблоны сообщений (кнопка «📝» в меню): свои тексты пользователя ([templates]), которые вставляются
+ * одним нажатием; добавляются и правятся в [TemplateEditorActivity].
  */
 class SwipeGlideService : InputMethodService() {
 
@@ -43,6 +46,9 @@ class SwipeGlideService : InputMethodService() {
 
     /** Буфер обмена клавиатуры: последние 10 записей (текст и картинки). */
     val clipboard: ClipboardStore by lazy { ClipboardStore(this) }
+
+    /** Шаблоны сообщений (до 10 текстов, добавленных самим пользователем). */
+    val templates: TemplateStore by lazy { TemplateStore(this) }
 
     private val clipManager by lazy { getSystemService(ClipboardManager::class.java) }
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -96,6 +102,7 @@ class SwipeGlideService : InputMethodService() {
         Native.setScale(Prefs.scale(this))
         keyboard = view
         Native.setClipCount(clipboard.size())
+        Native.setTmplCount(templates.size())
         return view
     }
 
@@ -111,6 +118,8 @@ class SwipeGlideService : InputMethodService() {
         // Скопированное, пока слушатель не работал, тоже попадает в буфер клавиатуры.
         captureClip()
         Native.setClipCount(clipboard.size())
+        // Шаблоны могли добавить или изменить в редакторе, пока клавиатура была скрыта.
+        Native.setTmplCount(templates.size())
         // Без информации о поле Enter всегда вставляет перевод строки.
         val imeOptions = info?.imeOptions ?: EditorInfo.IME_FLAG_NO_ENTER_ACTION
         // Смена плавающего режима меняет окно клавиатуры, и приложение заново запускает ввод в том же
@@ -362,6 +371,37 @@ class SwipeGlideService : InputMethodService() {
     fun onClipClear() {
         clipboard.clear()
         clipChanged()
+    }
+
+    /** Карточку шаблона нажали (Rust уже закрыл панель): вставляем шаблон №n. */
+    fun onTemplatePaste(n: Int) {
+        val text = templates.get(n) ?: return
+        commit(text)
+    }
+
+    /** Долгое нажатие на карточку шаблона: открываем редактор шаблона №n (правка или удаление). */
+    fun onTemplateEdit(n: Int) {
+        openTemplateEditor(n)
+    }
+
+    /** Кнопка «＋» в панели шаблонов: открываем редактор нового шаблона. */
+    fun onTemplateAdd() {
+        if (templates.size() >= TemplateStore.MAX) {
+            Toast.makeText(
+                this,
+                "Уже ${TemplateStore.MAX} шаблонов. Удалите ненужный: удержите его карточку.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        openTemplateEditor(-1)
+    }
+
+    private fun openTemplateEditor(index: Int) {
+        val intent = Intent(this, TemplateEditorActivity::class.java)
+            .putExtra(TemplateEditorActivity.EXTRA_INDEX, index)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }
     }
 
     /**
