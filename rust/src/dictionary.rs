@@ -1,4 +1,4 @@
-// Версия: 1.2 (14.12)
+// Версия: 1.3 (15.12)
 //! Словари: разбор файлов `dict/<язык>.txt` и общее хранилище в процессе.
 //!
 //! Формат файла (его пишет `tools/build_dict.py`): «слово<TAB>частота» на строку, строки,
@@ -76,6 +76,11 @@ impl Dictionary {
             }
         }
         self.freq.insert(word.to_string(), 1);
+    }
+
+    /// Убрать слово. `true`, если оно было.
+    pub fn remove(&mut self, word: &str) -> bool {
+        self.freq.remove(word).is_some()
     }
 
     /// Текст в том же формате, что и файл словаря: «слово<TAB>число», по убыванию числа.
@@ -192,6 +197,23 @@ pub fn user_learn(lang: Lang, word: &str) -> bool {
     true
 }
 
+/// Забыть одно личное слово языка. `true`, если оно было в личном словаре.
+pub fn user_remove(lang: Lang, word: &str) -> bool {
+    let mut g = lock();
+    let slot = match lang {
+        Lang::Ru => &mut g.user_ru,
+        Lang::En => &mut g.user_en,
+    };
+    let Some(dict) = slot.as_mut() else {
+        return false;
+    };
+    let removed = dict.remove(word);
+    if dict.is_empty() {
+        *slot = None;
+    }
+    removed
+}
+
 /// Забыть все личные слова всех языков.
 pub fn user_clear() {
     let mut g = lock();
@@ -289,6 +311,18 @@ mod tests {
         let text = user_text(Lang::En);
         assert!(text.contains("qqq\t2"), "{}", text);
         assert!(!user_learn(Lang::En, ""));
+    }
+
+    #[test]
+    fn user_store_removes_one_word() {
+        // Слова без свайпового пути, чтобы не влиять на другие тесты.
+        assert!(user_learn(Lang::Ru, "ъъъ"));
+        assert!(user_learn(Lang::Ru, "ыыы"));
+        assert!(user_remove(Lang::Ru, "ъъъ"));
+        let text = user_text(Lang::Ru);
+        assert!(!text.contains("ъъъ") && text.contains("ыыы\t1"), "{}", text);
+        assert!(!user_remove(Lang::Ru, "ъъъ"), "второй раз слова уже нет");
+        assert!(!user_remove(Lang::Ru, ""));
     }
 
     #[test]

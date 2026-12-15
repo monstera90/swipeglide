@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.0 (15.12)
+// Версия: 2.1 (15.12)
 
 import android.graphics.Canvas
 
@@ -57,6 +57,9 @@ object Native {
 
     /** Текст личного словаря языка для сохранения в файл (пустая строка — слов нет). */
     @JvmStatic external fun userDictText(lang: Int): String?
+
+    /** Забыть одно личное слово языка в памяти. true — слово было. */
+    @JvmStatic external fun userDictRemove(lang: Int, word: String): Boolean
 
     /** Забыть все личные слова в памяти. */
     @JvmStatic external fun userDictClear()

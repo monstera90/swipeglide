@@ -1,4 +1,4 @@
-// Версия: 2.5 (15.12)
+// Версия: 2.6 (15.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -141,6 +141,9 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                 .map(|_| ()),
             Effect::OpenSettings => env
                 .call_method(service, "openSettings", "()V", &[])
+                .map(|_| ()),
+            Effect::OpenWords => env
+                .call_method(service, "openWords", "()V", &[])
                 .map(|_| ()),
             Effect::CheckUpdate => env
                 .call_method(service, "checkForUpdate", "()V", &[])
@@ -342,6 +345,26 @@ pub extern "system" fn Java_com_swipeglide_Native_userDictText(
             Err(_) => {
                 clear_exception(&mut env);
                 std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Забыть одно личное слово языка (в памяти; файл обновляет Kotlin). `true` — слово было.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_userDictRemove(
+    mut env: JNIEnv,
+    _class: JClass,
+    lang: jint,
+    word: JString,
+) -> jboolean {
+    guard(0, || {
+        let parsed: Option<String> = env.get_string(&word).ok().map(|s| s.into());
+        match parsed {
+            Some(s) => dictionary::user_remove(Lang::from_code(lang), &s) as jboolean,
+            None => {
+                clear_exception(&mut env);
+                0
             }
         }
     })

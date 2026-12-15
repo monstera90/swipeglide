@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.4 (15.12)
+// Версия: 3.5 (15.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -26,7 +26,7 @@ import android.widget.Toast
 /**
  * Сервис клавиатуры — оболочка, которую система создаёт по имени из манифеста.
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
- * [onFloatingChanged], [onFloatMoved], [openSettings], [checkForUpdate], [onColorChanged], [onScaleChanged],
+ * [onFloatingChanged], [onFloatMoved], [openSettings], [openWords], [checkForUpdate], [onColorChanged], [onScaleChanged],
  * [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
  *
  * Буфер обмена (кнопка «📋» в меню): сервис следит за системным буфером и запоминает последние 10 записей —
@@ -287,6 +287,12 @@ class SwipeGlideService : InputMethodService() {
     /** Кнопка «Настройки клавиатуры» в меню: открываем экран настроек приложения (проверка обновлений, галочки). */
     fun openSettings() {
         val intent = Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }
+    }
+
+    /** Кнопка «📖» в меню клавиатуры: открываем экран со списком слов личного словаря. */
+    fun openWords() {
+        val intent = Intent(this, UserWordsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(intent) }
     }
 

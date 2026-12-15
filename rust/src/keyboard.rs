@@ -1,4 +1,4 @@
-// Версия: 2.8 (15.12)
+// Версия: 2.9 (15.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -53,7 +53,7 @@
 //! (редактор с кнопками «Сохранить» и «Удалить»), кнопка «＋» слева над «←» — `Effect::TemplateAdd`
 //! (редактор нового шаблона). «←» закрывает панель.
 //!
-//! Плавающий режим: клавиатура — узкая панель (`panel_rect`) с ручкой сверху, которую можно
+//! Слова пользователя: в нижнем ряду меню правее кнопки шаблонов стоит кнопка «📖». Она открывает\n//! отдельный экран приложения (`Effect::OpenWords`) со списком слов, добавленных в личный словарь:\n//! там слова удаляют по одному или очищают список целиком. Меню при этом остаётся открытым.\n//!\n//! Плавающий режим: клавиатура — узкая панель (`panel_rect`) с ручкой сверху, которую можно
 //! перетащить в любое место окна клавиатуры. Окно клавиатуры в этом режиме выше самой панели
 //! (`height_px`), вне панели оно прозрачно и пропускает касания к приложению: Kotlin берёт границы
 //! панели через `panel_bound` и отдаёт их системе областью касаний. Положение хранится долями
@@ -239,6 +239,8 @@ pub enum Effect {
     OpenSettings,
     /// Кнопка «Проверить обновления» в меню: Android проверяет, нет ли новой сборки, и показывает итог.
     CheckUpdate,
+    /// Кнопка «📖» в меню: открыть экран со списком слов личного словаря.
+    OpenWords,
     /// Цвет выбран на палитре в меню (ARGB, 0 — стандартный): Android сохраняет выбор.
     ColorChanged(u32),
     /// Высоту клавиатуры изменили хвостиком (тысячные доли, 1000 — стандартная): Android сохраняет выбор.
@@ -1050,8 +1052,14 @@ impl Keyboard {
             {
                 let (ox, _, kw) = self.board();
                 let side = self.row_height() - self.gap();
-                let step = side + 12.0 * self.density;
-                let mut left = ox + kw / 10.0 * MENU_BUTTON_UNITS + 12.0 * self.density;
+                let first = ox + kw / 10.0 * MENU_BUTTON_UNITS + 12.0 * self.density;
+                // В ряду от четырёх («↕» нет в плавающем режиме) до пяти квадратных кнопок;
+                // на узком экране шаг сжимается, чтобы последняя («📖») не вылезла за край.
+                let count = if self.floating { 4.0 } else { 5.0 };
+                let step = (side + 12.0 * self.density)
+                    .min((ox + kw - first - side) / (count - 1.0))
+                    .max(side);
+                let mut left = first;
                 if !self.floating {
                     left += step;
                 }
@@ -1061,6 +1069,8 @@ impl Keyboard {
                 out.push(self.menu_square_at(row, "📋", KeyKind::ClipOpen, left + step));
                 // Шаблоны сообщений: следом за буфером обмена.
                 out.push(self.menu_square_at(row, "📝", KeyKind::TemplateOpen, left + step * 2.0));
+                // Слова пользователя: следом за шаблонами.
+                out.push(self.menu_square_at(row, "📖", KeyKind::WordsOpen, left + step * 3.0));
             }
         }
         // Нижний ряд: «←» той же ширины, что «ABC» / «?123» (вес 1.5 из 10).
@@ -1365,6 +1375,7 @@ impl Keyboard {
                         | KeyKind::ClipOpen
                         | KeyKind::ClipItem(_)
                         | KeyKind::TemplateOpen
+                        | KeyKind::WordsOpen
                         | KeyKind::TemplateItem(_)
                 ) {
                     palette.key
@@ -2022,6 +2033,9 @@ impl Keyboard {
             }
             KeyKind::UpdateOpen => {
                 fx.push(Effect::CheckUpdate);
+            }
+            KeyKind::WordsOpen => {
+                fx.push(Effect::OpenWords);
             }
             KeyKind::ClipOpen => {
                 self.clip = true;
@@ -3194,6 +3208,32 @@ mod tests {
         let back = rect_of(&f, KeyKind::MenuBack);
         let update = rect_of(&f, KeyKind::UpdateOpen);
         assert!(update.left > back.right && (update.top - back.top).abs() < 3.0);
+    }
+
+    #[test]
+    fn words_button_is_a_square_after_templates_and_asks_to_open_the_words_screen() {
+        let mut k = kb();
+        open_menu(&mut k);
+        let toggle = rect_of(&k, KeyKind::FloatToggle);
+        let templates = rect_of(&k, KeyKind::TemplateOpen);
+        let words = rect_of(&k, KeyKind::WordsOpen);
+        assert!((words.right - words.left - (toggle.right - toggle.left)).abs() < 1e-3);
+        assert!(words.left > templates.right && (words.top - templates.top).abs() < 1e-3);
+        assert!(words.right <= k.width, "кнопка помещается в ширину клавиатуры");
+
+        let fx = tap_kind(&mut k, KeyKind::WordsOpen);
+        assert!(fx.contains(&Effect::OpenWords));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_) | Effect::SendKey(_))));
+        assert!(k.menu_open() && !k.clip_open(), "меню остаётся открытым, панелей нет");
+
+        // В плавающем режиме кнопка тоже есть и тоже помещается в панель.
+        let mut f = kb_floating();
+        tap(&mut f, "?123");
+        tap(&mut f, "⚙");
+        let templates = rect_of(&f, KeyKind::TemplateOpen);
+        let words = rect_of(&f, KeyKind::WordsOpen);
+        let panel = f.panel_rect().expect("панель");
+        assert!(words.left > templates.right && words.right <= panel.right);
     }
 
     #[test]

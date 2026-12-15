@@ -1,7 +1,9 @@
 package com.swipeglide
-// Версия: 1.0 (14.12)
+// Версия: 1.1 (15.12)
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -16,18 +18,63 @@ object UserWords {
     private val files = listOf(0 to "user_words_ru.txt", 1 to "user_words_en.txt")
 
     private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Файлы уже поставлены в очередь на чтение в Rust (чтобы экран слов не читал пустой словарь). */
+    @Volatile
+    private var loadQueued = false
+
+    /** Слово личного словаря и сколько раз оно набрано. */
+    class Entry(val lang: Int, val word: String, val count: Int)
 
     /** Прочитать файлы в Rust (при старте сервиса). */
     fun load(context: Context) {
+        loadQueued = true
         val dir = context.filesDir
-        io.execute {
-            for ((lang, name) in files) {
-                runCatching {
-                    val f = File(dir, name)
-                    if (f.exists()) Native.userDictLoad(lang, f.readText(Charsets.UTF_8))
-                }
+        io.execute { readFiles(dir) }
+    }
+
+    private fun readFiles(dir: File) {
+        for ((lang, name) in files) {
+            runCatching {
+                val f = File(dir, name)
+                if (f.exists()) Native.userDictLoad(lang, f.readText(Charsets.UTF_8))
             }
         }
+    }
+
+    /**
+     * Все личные слова (русские, потом English; внутри языка — чаще набираемые выше) для экрана слов.
+     * Читается в фоновом потоке, `onResult` вызывается в главном. Если сервис клавиатуры в этом
+     * процессе ещё не читал файлы, они читаются здесь — иначе пустой словарь затёр бы файл при удалении.
+     */
+    fun list(context: Context, onResult: (List<Entry>) -> Unit) {
+        val dir = context.filesDir
+        io.execute {
+            if (!loadQueued) {
+                loadQueued = true
+                readFiles(dir)
+            }
+            val all = ArrayList<Entry>()
+            for ((lang, _) in files) {
+                val text = runCatching { Native.userDictText(lang) }.getOrNull().orEmpty()
+                for (line in text.lineSequence()) {
+                    val parts = line.split('\t')
+                    val word = parts.getOrNull(0)?.trim().orEmpty()
+                    if (word.isEmpty()) continue
+                    all.add(Entry(lang, word, parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 1))
+                }
+            }
+            main.post { onResult(all) }
+        }
+    }
+
+    /** Забыть одно слово: в памяти и в файле языка. */
+    fun remove(context: Context, lang: Int, word: String) {
+        io.execute {
+            Native.userDictRemove(lang, word)
+        }
+        save(context)
     }
 
     /** Сохранить текущее состояние из Rust в файлы (после каждого нового запомненного слова). */
