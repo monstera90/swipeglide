@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.0 (15.12)
+// Версия: 1.1 (15.12)
 
 import android.content.Context
 import org.json.JSONArray
@@ -82,8 +82,8 @@ class TemplateStore(context: Context) {
     }.getOrDefault(false)
 
     companion object {
-        /** Сколько шаблонов помещается в панель (то же число, что `TEMPLATE_MAX` в Rust). */
-        const val MAX = 10
+        /** Сколько шаблонов можно сохранить (то же число, что `TEMPLATE_MAX` в Rust); в панели они прокручиваются. */
+        const val MAX = 30
 
         /** Длиннее этого шаблон не берём. */
         const val MAX_TEXT = 4000

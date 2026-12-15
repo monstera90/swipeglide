@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.1 (15.12)
+// Версия: 1.2 (15.12)
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -29,6 +29,7 @@ class ClipboardPanel(context: Context) {
 
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12f * sp }
     private val hintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f * sp }
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private val thumbs = LruCache<String, Bitmap>(ClipboardStore.MAX * 2)
@@ -63,6 +64,26 @@ class ClipboardPanel(context: Context) {
             if (!readBounds(i, templates = true)) continue
             drawText(canvas, texts[i])
         }
+        drawScrollBar(canvas)
+    }
+
+    /** Полоса прокрутки у правого края панели шаблонов: видна, только когда шаблоны не помещаются. */
+    private fun drawScrollBar(canvas: Canvas) {
+        val total = Native.tmplScroll(1)
+        val visible = Native.tmplScroll(2)
+        if (total <= visible || visible <= 0) return
+        val top = Native.tmplCard(-1, 1)
+        val bottom = Native.tmplCard(-1, 3)
+        val right = Native.tmplCard(-1, 2)
+        if (top < 0 || bottom <= top) return
+        val trackH = (bottom - top).toFloat()
+        val barH = maxOf(trackH * visible / total, 24 * density)
+        val first = Native.tmplScroll(0).coerceIn(0, total - visible)
+        val barTop = top + (trackH - barH) * first / (total - visible)
+        val barRight = right - 2 * density
+        dst.set(barRight - 3 * density, barTop, barRight, barTop + barH)
+        barPaint.color = hintPaint.color
+        canvas.drawRoundRect(dst, 1.5f * density, 1.5f * density, barPaint)
     }
 
     private fun setInk() {

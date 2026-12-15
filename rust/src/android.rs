@@ -1,4 +1,4 @@
-// Версия: 2.4 (15.12)
+// Версия: 2.5 (15.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -587,6 +587,20 @@ pub extern "system" fn Java_com_swipeglide_Native_tmplCard(
             }
         }
         None => -1,
+    })
+}
+
+/// Для полосы прокрутки панели шаблонов: 0 — первый видимый ряд карточек, 1 — всего рядов,
+/// 2 — сколько рядов видно сразу.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_tmplScroll(
+    _env: JNIEnv,
+    _class: JClass,
+    what: jint,
+) -> jint {
+    guard(0, || match lock().as_ref() {
+        Some(ui) => ui.kb.tmpl_scroll_info(what),
+        None => 0,
     })
 }
 

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.9 (15.12)
+// Версия: 2.0 (15.12)
 
 import android.graphics.Canvas
 
@@ -91,6 +91,9 @@ object Native {
 
     /** Открыта ли панель шаблонов. */
     @JvmStatic external fun tmplOpen(): Boolean
+
+    /** Для полосы прокрутки панели шаблонов: 0 — первый видимый ряд карточек, 1 — всего рядов, 2 — сколько рядов видно сразу. */
+    @JvmStatic external fun tmplScroll(what: Int): Int
 
     /** Граница карточки шаблона index в px: side 0 — left, 1 — top, 2 — right, 3 — bottom; index < 0 — вся панель. −1 — нет. */
     @JvmStatic external fun tmplCard(index: Int, side: Int): Int

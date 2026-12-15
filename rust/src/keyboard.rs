@@ -1,4 +1,4 @@
-// Версия: 2.7 (15.12)
+// Версия: 2.8 (15.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -44,8 +44,11 @@
 //! `Effect::ClipDelete`, кнопка «🗑» слева над «←» — `Effect::ClipClear`. «←» закрывает панель.
 //!
 //! Шаблоны: в нижнем ряду меню правее кнопки буфера стоит кнопка «📝». Она открывает панель
-//! шаблонов (`tmpl`) — такую же по виду, как буфер обмена: карточки в две колонки по пять
-//! (`KeyKind::TemplateItem`), число шаблонов Rust узнаёт от Kotlin (`set_tmpl_count`), тексты хранит
+//! шаблонов (`tmpl`) — такую же по виду, как буфер обмена: карточки в две колонки по пять рядов
+//! (`KeyKind::TemplateItem`, по порядку слева направо и вниз). Шаблонов до `TEMPLATE_MAX` (30): когда
+//! они не помещаются, панель прокручивается рядами — палец тянет её вверх или вниз (`tmpl_row` — первый
+//! видимый ряд, `tmpl_drag` — палец, который тянет), а Kotlin рисует полосу прокрутки
+//! (`tmpl_scroll_info`). Число шаблонов Rust узнаёт от Kotlin (`set_tmpl_count`), тексты хранит
 //! и рисует Kotlin. Касание карточки — `Effect::TemplatePaste`, долгое нажатие — `Effect::TemplateEdit`
 //! (редактор с кнопками «Сохранить» и «Удалить»), кнопка «＋» слева над «←» — `Effect::TemplateAdd`
 //! (редактор нового шаблона). «←» закрывает панель.
@@ -102,8 +105,10 @@ const MENU_BUTTON_UNITS: f32 = 1.5;
 pub const CLIP_MAX: usize = 10;
 /// Карточек буфера в одной колонке (колонок две: 5 + 5 = `CLIP_MAX`).
 const CLIP_PER_COLUMN: usize = 5;
-/// Сколько шаблонов помещается в панель (те же две колонки по пять).
-pub const TEMPLATE_MAX: usize = 10;
+/// Сколько шаблонов можно сохранить (в панели видно 10, остальные — прокруткой по рядам).
+pub const TEMPLATE_MAX: usize = 30;
+/// Сдвиг пальца по панели шаблонов (dp), с которого это уже прокрутка, а не касание карточки.
+const TMPL_SCROLL_SLOP_DP: f32 = 8.0;
 /// Высота ручки над рядами клавиш (dp).
 pub const FLOAT_HANDLE_DP: f32 = 24.0;
 /// Какую долю высоты экрана занимает окно клавиатуры в плавающем режиме (место для перетаскивания).
@@ -354,6 +359,10 @@ pub struct Keyboard {
     tmpl: bool,
     /// Сколько шаблонов сейчас сохранено (0…`TEMPLATE_MAX`); сами тексты хранит Kotlin.
     tmpl_count: usize,
+    /// Первый видимый ряд карточек панели шаблонов (в ряду две карточки).
+    tmpl_row: usize,
+    /// Палец, который тянет панель шаблонов: (id пальца, y в начале, `tmpl_row` в начале, уже прокрутка).
+    tmpl_drag: Option<(i32, f32, usize, bool)>,
     /// Состояние палитры выбора цвета.
     picker: color::Picker,
     /// Палец, ведущий по палитре: (id пальца, часть палитры — бегунок или круг).
@@ -428,6 +437,8 @@ impl Keyboard {
             clip_count: 0,
             tmpl: false,
             tmpl_count: 0,
+            tmpl_row: 0,
+            tmpl_drag: None,
             picker: color::Picker::new(),
             picker_drag: None,
             theme: 0,
@@ -767,10 +778,30 @@ impl Keyboard {
             return false;
         }
         self.tmpl_count = count;
+        self.tmpl_row = self.tmpl_row.min(self.tmpl_max_row());
         if self.menu && self.tmpl {
             self.rebuild_rects();
         }
         true
+    }
+
+    /// Сколько рядов карточек во всех шаблонах (в ряду две карточки).
+    fn tmpl_rows(&self) -> usize {
+        (self.tmpl_count.min(TEMPLATE_MAX) + 1) / 2
+    }
+
+    /// Самый нижний первый видимый ряд: дальше панель не прокручивается.
+    fn tmpl_max_row(&self) -> usize {
+        self.tmpl_rows().saturating_sub(CLIP_PER_COLUMN)
+    }
+
+    /// Для полосы прокрутки: 0 — первый видимый ряд, 1 — всего рядов, 2 — сколько рядов видно сразу.
+    pub fn tmpl_scroll_info(&self, what: i32) -> i32 {
+        match what {
+            0 => self.tmpl_row as i32,
+            1 => self.tmpl_rows() as i32,
+            _ => CLIP_PER_COLUMN as i32,
+        }
     }
 
     /// Открыта ли панель шаблонов.
@@ -900,6 +931,8 @@ impl Keyboard {
         self.palette = false;
         self.clip = false;
         self.tmpl = false;
+        self.tmpl_row = 0;
+        self.tmpl_drag = None;
         self.shift = Shift::Off;
         self.ime_options = ime_options;
         self.rebuild_rects();
@@ -911,12 +944,14 @@ impl Keyboard {
     pub fn restart(&mut self, ime_options: i32) {
         let (menu, palette, clip, tmpl, symbols) =
             (self.menu, self.palette, self.clip, self.tmpl, self.symbols);
+        let tmpl_row = self.tmpl_row;
         self.reset(ime_options);
         if menu {
             self.menu = true;
             self.palette = palette;
             self.clip = clip;
             self.tmpl = tmpl;
+            self.tmpl_row = tmpl_row.min(self.tmpl_max_row());
             self.symbols = symbols;
             self.rebuild_rects();
         }
@@ -988,7 +1023,12 @@ impl Keyboard {
             // «＋» стоит в ряду над «←»; всё остальное место — карточки шаблонов.
             let above = self.letters.len().saturating_sub(2);
             out.push(self.row_key(above, "＋", KeyKind::TemplateAdd, 0.0, MENU_BUTTON_UNITS));
-            out.extend(self.panel_cards(self.tmpl_count.min(TEMPLATE_MAX), KeyKind::TemplateItem));
+            out.extend(self.panel_cards(
+                self.tmpl_count.min(TEMPLATE_MAX),
+                KeyKind::TemplateItem,
+                self.tmpl_row,
+                true,
+            ));
         } else if self.palette {
             // Пиктограмма без подписи; стоит в ряду над «←».
             let above = self.letters.len().saturating_sub(2);
@@ -1055,12 +1095,20 @@ impl Keyboard {
     /// дальше вниз по колонке, потом вторая колонка. Занимают все ряды клавиатуры правее левой
     /// колонки кнопок.
     fn clip_cards(&self) -> Vec<KeyRect> {
-        self.panel_cards(self.clip_count.min(CLIP_MAX), KeyKind::ClipItem)
+        self.panel_cards(self.clip_count.min(CLIP_MAX), KeyKind::ClipItem, 0, false)
     }
 
-    /// Карточки панели (буфер обмена или шаблоны): `count` штук, две колонки по `CLIP_PER_COLUMN`;
-    /// `kind` по номеру карточки даёт вид клавиши.
-    fn panel_cards(&self, count: usize, kind: fn(usize) -> KeyKind) -> Vec<KeyRect> {
+    /// Карточки панели (буфер обмена или шаблоны): `count` штук, две колонки по `CLIP_PER_COLUMN` рядов;
+    /// `kind` по номеру карточки даёт вид клавиши. `row_major` — номера идут по рядам (слева направо,
+    /// потом вниз), иначе по колонкам (сверху вниз, потом вторая колонка). Показываются только карточки
+    /// рядов `first_row`…`first_row + CLIP_PER_COLUMN`: остальные ждут прокрутки.
+    fn panel_cards(
+        &self,
+        count: usize,
+        kind: fn(usize) -> KeyKind,
+        first_row: usize,
+        row_major: bool,
+    ) -> Vec<KeyRect> {
         let mut out = Vec::new();
         let Some(area) = self.clip_area() else {
             return out;
@@ -1070,7 +1118,15 @@ impl Keyboard {
         let cell_w = (area.right - area.left) / 2.0;
         let cell_h = (area.bottom - area.top) / CLIP_PER_COLUMN as f32;
         for i in 0..count {
-            let (col, row) = (i / CLIP_PER_COLUMN, i % CLIP_PER_COLUMN);
+            let (col, row) = if row_major {
+                (i % 2, i / 2)
+            } else {
+                (i / CLIP_PER_COLUMN, i % CLIP_PER_COLUMN)
+            };
+            if row < first_row || row >= first_row + CLIP_PER_COLUMN {
+                continue;
+            }
+            let row = row - first_row;
             let cell = Rect {
                 left: left + col as f32 * cell_w,
                 top: top + row as f32 * cell_h,
@@ -1442,6 +1498,15 @@ impl Keyboard {
                         }
                     }
                 }
+                // Панель шаблонов длиннее экрана: палец, начавший на ней, может потянуть её (прокрутка);
+                // если не потянул, это обычное касание карточки.
+                if self.tmpl_drag.is_none() && self.tmpl_max_row() > 0 {
+                    if let Some(panel) = self.tmpl_panel() {
+                        if panel.contains(x, y) {
+                            self.tmpl_drag = Some((id, y, self.tmpl_row, false));
+                        }
+                    }
+                }
                 if let Some(idx) = self.key_at(x, y) {
                     self.pressed.retain(|p| p.0 != id);
                     self.pressed.push((id, idx));
@@ -1510,6 +1575,33 @@ impl Keyboard {
                         self.drag_to(left, top);
                         out.invalidate = true;
                         return out;
+                    }
+                }
+                if let Some((did, start_y, start_row, active)) = self.tmpl_drag {
+                    if did == id {
+                        let dy = y - start_y;
+                        if active || dy.abs() >= TMPL_SCROLL_SLOP_DP * self.density {
+                            if !active {
+                                // Это прокрутка: карточка под пальцем больше не нажимается.
+                                self.pressed.retain(|p| p.0 != id);
+                                self.long_press = None;
+                                self.tmpl_drag = Some((did, start_y, start_row, true));
+                            }
+                            if let Some(area) = self.clip_area() {
+                                let cell_h = (area.bottom - area.top) / CLIP_PER_COLUMN as f32;
+                                // Палец вверх (dy < 0) — к следующим рядам; ряд сдвигается на высоту карточки.
+                                let steps = (-dy / cell_h).round() as i32;
+                                let row = (start_row as i32 + steps)
+                                    .clamp(0, self.tmpl_max_row() as i32)
+                                    as usize;
+                                if row != self.tmpl_row {
+                                    self.tmpl_row = row;
+                                    self.rebuild_rects();
+                                }
+                            }
+                            out.invalidate = true;
+                            return out;
+                        }
                     }
                 }
                 if let Some(g) = self.glide.as_mut() {
@@ -1599,6 +1691,16 @@ impl Keyboard {
                     out.relayout = true;
                     return out;
                 }
+                if let Some((did, _, _, active)) = self.tmpl_drag {
+                    if did == id {
+                        self.tmpl_drag = None;
+                        if active {
+                            // Прокрутка закончилась: карточка под пальцем не вставляется.
+                            out.invalidate = true;
+                            return out;
+                        }
+                    }
+                }
                 let glide = if matches!(&self.glide, Some(g) if g.id == id) {
                     self.glide.take()
                 } else {
@@ -1655,6 +1757,7 @@ impl Keyboard {
                 self.long_press = None;
                 self.space_anchor = None;
                 self.glide = None;
+                self.tmpl_drag = None;
                 self.pressed.clear();
                 out.invalidate = true;
             }
@@ -1928,6 +2031,7 @@ impl Keyboard {
             }
             KeyKind::TemplateOpen => {
                 self.tmpl = true;
+                self.tmpl_row = 0;
                 self.clip = false;
                 self.palette = false;
                 self.rebuild_rects();
@@ -3638,16 +3742,73 @@ mod tests {
     }
 
     #[test]
-    fn template_panel_shows_up_to_ten_cards_and_caps_the_count() {
+    fn template_panel_shows_ten_cards_at_a_time_and_caps_the_count() {
         let mut k = kb_tmpl(10);
         let cards: Vec<Rect> = (0..TEMPLATE_MAX).filter_map(|i| k.tmpl_card(i)).collect();
-        assert_eq!(cards.len(), TEMPLATE_MAX);
-        assert!(k.set_tmpl_count(25));
+        assert_eq!(cards.len(), 10);
+        // Карточки идут по рядам: 0 и 1 — верхний ряд, 2 — под нулевой.
+        let (c0, c1, c2) = (k.tmpl_card(0).unwrap(), k.tmpl_card(1).unwrap(), k.tmpl_card(2).unwrap());
+        assert!((c0.top - c1.top).abs() < 1e-3 && c1.left > c0.left);
+        assert!(c2.top > c0.top && (c2.left - c0.left).abs() < 1e-3);
+        // Больше, чем можно хранить, не показывается; видно сразу не больше десяти.
+        assert!(k.set_tmpl_count(100));
+        assert_eq!(k.tmpl_scroll_info(1), (TEMPLATE_MAX / 2) as i32);
         assert!(k.tmpl_card(9).is_some() && k.tmpl_card(10).is_none());
         assert!(k.set_tmpl_count(0));
         assert!(k.tmpl_card(0).is_none() && k.tmpl_panel().is_some());
         // Карточек буфера обмена в этой панели нет.
         assert!(k.rects.iter().all(|r| !matches!(r.key.kind, KeyKind::ClipItem(_))));
+    }
+
+    #[test]
+    fn dragging_the_template_panel_scrolls_by_rows_without_pasting() {
+        let mut k = kb_tmpl(TEMPLATE_MAX);
+        assert_eq!(k.tmpl_scroll_info(0), 0);
+        let first = k.tmpl_card(0).unwrap();
+        let cell_h = first.bottom - first.top;
+        let (x, y) = (first.center_x(), first.center_y() + 3.0 * cell_h);
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        // Палец вверх на две карточки: панель сдвигается на два ряда.
+        k.touch(TouchAction::Move, 1, x, y - 2.0 * cell_h, 5, &mut fx);
+        assert_eq!(k.tmpl_scroll_info(0), 2);
+        assert!(k.tmpl_card(0).is_none() && k.tmpl_card(4).is_some() && k.tmpl_card(13).is_some());
+        assert!(k.tmpl_card(14).is_none());
+        k.touch(TouchAction::Up, 1, x, y - 2.0 * cell_h, 10, &mut fx);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::TemplatePaste(_) | Effect::TemplateEdit(_))));
+        assert!(k.tmpl_open());
+
+        // Вниз сильно дальше начала — не уходит выше первого ряда.
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 20, &mut fx);
+        k.touch(TouchAction::Move, 1, x, y + 10.0 * cell_h, 25, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y + 10.0 * cell_h, 30, &mut fx);
+        assert_eq!(k.tmpl_scroll_info(0), 0);
+
+        // Вверх сильно дальше конца — останавливается на последнем экране.
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 40, &mut fx);
+        k.touch(TouchAction::Move, 1, x, y - 20.0 * cell_h, 45, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y - 20.0 * cell_h, 50, &mut fx);
+        assert_eq!(k.tmpl_scroll_info(0), k.tmpl_scroll_info(1) - k.tmpl_scroll_info(2));
+        assert!(k.tmpl_card(TEMPLATE_MAX - 1).is_some());
+    }
+
+    #[test]
+    fn short_tap_on_a_scrolled_template_card_still_pastes_it() {
+        let mut k = kb_tmpl(TEMPLATE_MAX);
+        let first = k.tmpl_card(0).unwrap();
+        let cell_h = first.bottom - first.top;
+        let (x, y) = (first.center_x(), first.center_y() + 3.0 * cell_h);
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.touch(TouchAction::Move, 1, x, y - 2.0 * cell_h, 5, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y - 2.0 * cell_h, 10, &mut fx);
+        let r = k.tmpl_card(6).unwrap();
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, r.center_x(), r.center_y(), 100, &mut fx);
+        k.touch(TouchAction::Up, 1, r.center_x(), r.center_y(), 110, &mut fx);
+        assert!(fx.contains(&Effect::TemplatePaste(6)));
     }
 
     #[test]
