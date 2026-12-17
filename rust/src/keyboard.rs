@@ -47,7 +47,7 @@
 //! стоят в нём сразу после «🙂» и нарисованы простыми контурными значками (`icons`). Нажатие
 //! открывает ту же панель, что и из меню, но «←» из неё возвращает прямо на клавиатуру
 //! (`panel_from_row`). Если ряд выключен, кнопки остаются в нижнем ряду меню, как раньше. На раскладке
-//! цифр и знаков под рядом ИИ-кнопок стоит ещё один такой ряд — десять заглушек (`symbols_extra_row`).
+//! цифр и знаков вместо ряда ИИ-кнопок стоит пустой ряд — десять заглушек (`symbols_extra_row`).
 //!
 //! Шаблоны: в нижнем ряду меню правее кнопки буфера стоит кнопка «📝». Она открывает панель
 //! шаблонов (`tmpl`) — такую же по виду, как буфер обмена: карточки в две колонки по пять рядов
@@ -549,14 +549,9 @@ impl Keyboard {
         self.ai_style = style;
     }
 
-    /// Есть ли над цифрами второй дополнительный ряд (раскладка знаков при включённом доп. ряде).
-    fn has_symbols_extra(&self) -> bool {
-        self.extra_row && self.symbols
-    }
-
-    /// Сколько рядов у клавиатуры вместе с дополнительными.
+    /// Сколько рядов у клавиатуры вместе с дополнительным.
     fn row_count(&self) -> usize {
-        self.letters.len() + usize::from(self.extra_row) + usize::from(self.has_symbols_extra())
+        self.letters.len() + usize::from(self.extra_row)
     }
 
     /// Включить или выключить автоматический пробел после слова, введённого свайпом.
@@ -1051,19 +1046,13 @@ impl Keyboard {
             } else {
                 &self.letters
             };
-            let extra = if self.extra_row {
-                layout::extra_row()
-            } else {
-                Vec::new()
-            };
-            // На раскладке цифр под рядом ИИ-кнопок стоит ещё один такой ряд (заглушки).
-            let extra2 = if self.has_symbols_extra() {
-                layout::symbols_extra_row()
-            } else {
-                Vec::new()
+            // Дополнительный ряд один: на буквах — ИИ-кнопки, на цифрах и знаках — пустые заглушки.
+            let extra = match (self.extra_row, self.symbols) {
+                (false, _) => Vec::new(),
+                (true, false) => layout::extra_row(),
+                (true, true) => layout::symbols_extra_row(),
             };
             let all = std::iter::once(&extra)
-                .chain(std::iter::once(&extra2))
                 .chain(rows.iter())
                 .filter(|row| !row.is_empty());
             for (r, row) in all.enumerate() {
@@ -1848,13 +1837,7 @@ impl Keyboard {
                     let (_, idx) = self.pressed.remove(pos);
                     let kind = self.rects[idx].key.kind;
                     if kind != KeyKind::Backspace {
-                        let rows_before = self.row_count();
                         self.key_up(idx, fx);
-                        // Рядов стало больше или меньше (цифры ↔ буквы при включённом ряде ИИ-кнопок,
-                        // вставка из панели): окно клавиатуры другой высоты.
-                        if self.row_count() != rows_before {
-                            out.relayout = true;
-                        }
                     }
                     // Появился хвостик: окно клавиатуры стало выше.
                     if kind == KeyKind::ResizeOpen {
@@ -4405,52 +4388,41 @@ mod tests {
     }
 
     #[test]
-    fn digit_layout_gets_a_second_row_of_ten_stubs_above_the_digits() {
+    fn digit_layout_shows_only_the_empty_row_instead_of_the_ai_row() {
         let mut k = kb_row();
-        let letters_stubs = stub_count(&k);
         let low = k.height_px();
+        let row_top = rect_of(&k, KeyKind::AiOpen).top;
 
         let out = touch_up(&mut k, "?123");
-        assert!(out.relayout, "рядов стало больше: окну нужна новая высота");
-        assert!(k.height_px() as f32 > low as f32 + 40.0);
-        assert_eq!(stub_count(&k), letters_stubs + 10);
-
-        let ai_top = rect_of(&k, KeyKind::AiOpen).top;
-        let second: Vec<Rect> = k
+        assert!(!out.relayout, "рядов столько же: высота не меняется");
+        assert_eq!(k.height_px(), low);
+        assert!(k.rects.iter().all(|r| !matches!(
+            r.key.kind,
+            KeyKind::AiOpen | KeyKind::ClipOpen | KeyKind::TemplateOpen | KeyKind::AiStyle
+        )));
+        let stubs: Vec<Rect> = k
             .rects
             .iter()
-            .filter(|r| r.key.kind == KeyKind::Stub && r.rect.top > ai_top + 1.0)
+            .filter(|r| r.key.kind == KeyKind::Stub)
             .map(|r| r.rect)
             .collect();
-        assert_eq!(second.len(), 10);
-        let digits: Vec<Rect> = "1234567890"
-            .chars()
-            .map(|c| {
-                k.rects
-                    .iter()
-                    .find(|r| r.key.label == c.to_string())
-                    .expect("цифры на месте")
-                    .rect
-            })
-            .collect();
-        for (stub, digit) in second.iter().zip(digits.iter()) {
-            // Заглушки встают ровно над цифрами и ниже ряда ИИ-кнопок.
-            assert!((stub.left - digit.left).abs() < 1e-3 && (stub.right - digit.right).abs() < 1e-3);
+        assert_eq!(stubs.len(), 10);
+        let digit = k.rects.iter().find(|r| r.key.label == "1").expect("цифры на месте").rect;
+        for stub in &stubs {
+            assert!((stub.top - row_top).abs() < 1e-3);
             assert!(stub.bottom <= digit.top);
-            assert!((stub.top - second[0].top).abs() < 1e-3);
         }
         // Нажатие на заглушку ничего не вводит.
-        let (x, y) = (second[3].center_x(), second[3].center_y());
+        let (x, y) = (stubs[3].center_x(), stubs[3].center_y());
         let mut fx = Vec::new();
         k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
         k.touch(TouchAction::Up, 1, x, y, 10, &mut fx);
         assert!(fx.iter().all(|e| *e == Effect::Haptic));
 
-        // Обратно на буквы: заглушек опять только из ряда ИИ-кнопок, высота прежняя.
-        let out = touch_up(&mut k, "ABC");
-        assert!(out.relayout);
+        // Обратно на буквы: ряд ИИ-кнопок на месте.
+        touch_up(&mut k, "ABC");
         assert_eq!(k.height_px(), low);
-        assert_eq!(stub_count(&k), letters_stubs);
+        rect_of(&k, KeyKind::AiOpen);
     }
 
     #[test]
@@ -4461,24 +4433,5 @@ mod tests {
         assert!(!out.relayout);
         assert_eq!(k.height_px(), low);
         assert_eq!(stub_count(&k), 0);
-    }
-
-    #[test]
-    fn pasting_on_the_digit_layout_returns_to_letters_and_asks_for_a_relayout() {
-        let mut k = kb_row();
-        k.set_clip_count(1);
-        touch_up(&mut k, "?123");
-        let low = k.height_px();
-        tap_kind(&mut k, KeyKind::ClipOpen);
-        let (x, y) = {
-            let kr = k.rects.iter().find(|r| r.key.kind == KeyKind::ClipItem(0)).unwrap();
-            (kr.hit.center_x(), kr.hit.center_y())
-        };
-        let mut fx = Vec::new();
-        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
-        let out = k.touch(TouchAction::Up, 1, x, y, 10, &mut fx);
-        assert!(fx.contains(&Effect::ClipPaste(0)));
-        assert!(out.relayout);
-        assert!(k.height_px() < low);
     }
 }
