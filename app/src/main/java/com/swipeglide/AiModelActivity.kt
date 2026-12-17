@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.5 (17.12)
+// Версия: 2.6 (17.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -176,7 +176,7 @@ class AiModelActivity : Activity() {
     private fun update() {
         val models = ModelStore.list(this)
         val active = ModelStore.active(this)
-        val text = when {
+        val statusText = when {
             ModelStore.copying -> "Копирую модель: ${ModelStore.progress}%"
             ModelStore.error != null -> "Ошибка: ${ModelStore.error}"
             models.isEmpty() ->
@@ -184,8 +184,8 @@ class AiModelActivity : Activity() {
                     "и добавьте файл. После копирования оригинал можно удалить."
             else -> ""
         }
-        status.text = text
-        status.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+        status.text = statusText
+        status.visibility = if (statusText.isEmpty()) View.GONE else View.VISIBLE
         choose.isEnabled = !ModelStore.copying
 
         // Список пересобираем, только когда он изменился: иначе нажатия сбивались бы раз в полсекунды.
