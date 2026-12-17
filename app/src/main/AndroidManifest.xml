@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Версия: 1.4 (15.12) -->
+<!-- Версия: 1.5 (17.12) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Самообновление: проверка релиза на GitHub и установка скачанного APK -->
@@ -60,6 +60,16 @@
         <receiver
             android:name=".UpdateReceiver"
             android:exported="false" />
+
+        <!-- Выбор файла локальной нейросети -->
+        <activity
+            android:name=".AiModelActivity"
+            android:exported="false"
+            android:label="Нейросеть" />
+
+        <!-- Нужны только для расчёта нейросети на GPU -->
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
 
         <!-- Сама клавиатура -->
         <service

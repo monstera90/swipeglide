@@ -1,7 +1,8 @@
 package com.swipeglide
-// Версия: 1.6 (15.12)
+// Версия: 1.7 (17.12)
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.CheckBox
@@ -57,6 +58,10 @@ class SettingsActivity : Activity(), View.OnClickListener {
             }
             return
         }
+        if (v.id == ID_AI_MODEL) {
+            startActivity(Intent(this, AiModelActivity::class.java))
+            return
+        }
         Native.settingsClick(this, v.id)
     }
 
@@ -72,5 +77,8 @@ class SettingsActivity : Activity(), View.OnClickListener {
 
         /** Совпадает с ID_SHOW_ICON в rust/src/settings.rs. */
         const val ID_SHOW_ICON = 1010
+
+        /** Совпадает с ID_AI_MODEL в rust/src/settings.rs. */
+        const val ID_AI_MODEL = 1011
     }
 }

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.7 (15.12)
+// Версия: 3.8 (17.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -27,7 +27,7 @@ import android.view.inputmethod.InputContentInfo
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
  * [wordBeforeCursor], [onUserWordsChanged],
  * [onFloatingChanged], [onFloatMoved], [openSettings], [openWords], [checkForUpdate], [onColorChanged], [onScaleChanged],
- * [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
+ * [onAiFix], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
  *
  * Буфер обмена (кнопка «📋» в меню): сервис следит за системным буфером и запоминает последние 10 записей —
  * текст и картинки ([clipboard]); панель с карточками рисуют Rust и [ClipboardPanel].
@@ -97,6 +97,7 @@ class SwipeGlideService : InputMethodService() {
 
     override fun onDestroy() {
         topToast.dismiss()
+        AiFixer.unload()
         runCatching { clipManager?.removePrimaryClipChangedListener(clipListener) }
         Prefs.unlisten(this, prefsListener)
         super.onDestroy()
@@ -443,6 +444,110 @@ class SwipeGlideService : InputMethodService() {
         }
     }
 
+    // Растёт при каждой смене поля: ответ нейросети не должен попасть в чужое поле.
+    private var inputSession = 0
+
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        if (!restarting) inputSession++
+    }
+
+    override fun onFinishInput() {
+        inputSession++
+        super.onFinishInput()
+    }
+
+    /** Долгое нажатие на точку (вызывается из Rust): исправить выделение или последнее предложение. */
+    fun onAiFix() {
+        if (isPasswordField(currentInputEditorInfo)) {
+            showToast("В полях пароля нейросеть не работает.", long = false)
+            return
+        }
+        if (AiFixer.busy) {
+            showToast("Ещё исправляю предыдущий текст…", long = false)
+            return
+        }
+        if (!ModelStore.file(this).isFile) {
+            showToast("Модель не подключена. Выберите файл .litertlm.")
+            val intent = Intent(this, AiModelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { startActivity(intent) }
+            return
+        }
+        val connection = currentInputConnection ?: return
+        val selected = connection.getSelectedText(0)?.toString().orEmpty()
+        val fromSelection = selected.isNotEmpty()
+        val original = if (fromSelection) selected else lastSentence(connection) ?: return
+        val core = original.trim()
+        if (core.isEmpty()) {
+            showToast("Нечего исправлять.", long = false)
+            return
+        }
+        if (core.length > AI_MAX_CHARS) {
+            showToast("Слишком длинный текст: выделите не больше $AI_MAX_CHARS символов.")
+            return
+        }
+        val session = inputSession
+        showToast(if (AiFixer.loaded) "Исправляю…" else "Загружаю модель…")
+        AiFixer.fix(applicationContext, core) { result ->
+            val fixed = result.getOrElse {
+                showToast("Нейросеть не сработала: ${it.message ?: it.javaClass.simpleName}")
+                return@fix
+            }
+            if (fixed == core) {
+                showToast("Ошибок не найдено.", long = false)
+                return@fix
+            }
+            val lead = original.takeWhile { it.isWhitespace() }
+            val trail = original.takeLastWhile { it.isWhitespace() }
+            replaceText(session, original, lead + fixed + trail, fromSelection)
+        }
+    }
+
+    // Заменяем, только если поле и текст остались теми же, что были отданы нейросети.
+    private fun replaceText(session: Int, original: String, fixed: String, fromSelection: Boolean) {
+        val connection = currentInputConnection
+        val current = if (fromSelection) connection?.getSelectedText(0)
+        else connection?.getTextBeforeCursor(original.length, 0)
+        if (session != inputSession || connection == null || current?.toString() != original ||
+            (!fromSelection && !connection.getSelectedText(0).isNullOrEmpty())
+        ) {
+            showToast("Текст изменился — исправление не вставлено.")
+            return
+        }
+        // Прежний вариант — в буфер клавиатуры, чтобы его можно было вернуть.
+        if (clipboard.addText(original)) clipChanged()
+        connection.beginBatchEdit()
+        if (!fromSelection) connection.deleteSurroundingText(original.length, 0)
+        connection.commitText(fixed, 1)
+        connection.endBatchEdit()
+        showToast("Исправлено. Прежний текст — в буфере 📋.", long = false)
+    }
+
+    // Последнее предложение текущей строки перед курсором; null — взять его целиком нельзя.
+    private fun lastSentence(connection: InputConnection): String? {
+        val before = connection.getTextBeforeCursor(AI_MAX_CHARS + 1, 0)?.toString().orEmpty()
+        val line = before.substringAfterLast('\n')
+        val end = line.trimEnd().length
+        val start = SENTENCE_END.findAll(line).map { it.range.last + 1 }.lastOrNull { it < end } ?: 0
+        if (start == 0 && line.length > AI_MAX_CHARS) {
+            showToast("Слишком длинное предложение: выделите часть текста.")
+            return null
+        }
+        return line.substring(start)
+    }
+
+    private fun isPasswordField(info: EditorInfo?): Boolean {
+        val type = info?.inputType ?: return false
+        val variation = type and InputType.TYPE_MASK_VARIATION
+        return when (type and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+    }
+
     /**
      * Вызывается из Rust перед запоминанием: целое слово перед курсором. Пусто, если поле его не
      * отдаёт или курсор стоит внутри слова.
@@ -465,6 +570,12 @@ class SwipeGlideService : InputMethodService() {
 
         /** Сколько символов перед курсором читать, чтобы взять слово целиком (больше самого длинного). */
         const val WORD_LOOKBACK = 64
+
+        /** Самый длинный текст для нейросети (символов): у маленьких моделей короткий контекст. */
+        const val AI_MAX_CHARS = 1000
+
+        /** Конец предыдущего предложения. */
+        val SENTENCE_END = Regex("[.!?…]+[\"»)]*\\s+")
         val NAV_BAR_COLOR: Int = Color.parseColor("#202124")
 
         /** Приложение пометило скопированное как конфиденциальное (ClipDescription.EXTRA_IS_SENSITIVE, Android 13+). */

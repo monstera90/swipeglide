@@ -1,0 +1,78 @@
+package com.swipeglide
+// Версия: 1.0 (17.12)
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/**
+ * Ленивая загрузка модели и выгрузка после минуты простоя. Вся работа с моделью идёт в одном
+ * фоновом потоке; [fix], [unload] и [busy] используются только из главного.
+ */
+object AiFixer {
+    private const val IDLE_SECONDS = 60L
+
+    private val worker = Executors.newSingleThreadScheduledExecutor()
+    private val main = Handler(Looper.getMainLooper())
+
+    // Только в потоке worker (loaded читается и из главного).
+    private var backend: TextFixBackend? = null
+    private var idle: ScheduledFuture<*>? = null
+
+    @Volatile
+    var loaded = false
+        private set
+
+    var busy = false
+        private set
+
+    fun fix(context: Context, text: String, done: (Result<String>) -> Unit) {
+        busy = true
+        worker.execute {
+            idle?.cancel(false)
+            // Throwable: сюда же попадают нехватка памяти и отсутствие библиотеки для процессора.
+            val result = runCatching {
+                val model = backend ?: LiteRtBackend(context, ModelStore.file(context).path).also {
+                    backend = it
+                    loaded = true
+                }
+                clean(model.fix(text), text)
+            }
+            idle = worker.schedule({ close() }, IDLE_SECONDS, TimeUnit.SECONDS)
+            main.post {
+                busy = false
+                done(result)
+            }
+        }
+    }
+
+    /** Выгрузить модель сейчас (сменили файл или настройки, закрывается клавиатура). */
+    fun unload() {
+        worker.execute {
+            idle?.cancel(false)
+            close()
+        }
+    }
+
+    private fun close() {
+        runCatching { backend?.close() }
+        backend = null
+        loaded = false
+    }
+
+    // Убираем кавычки вокруг ответа и отбрасываем пустой или явно «разговорчивый» ответ.
+    private fun clean(answer: String, source: String): String {
+        var out = answer.trim()
+        for ((open, shut) in listOf('"' to '"', '«' to '»', '“' to '”')) {
+            if (out.length > 1 && out.first() == open && out.last() == shut && source.first() != open) {
+                out = out.substring(1, out.length - 1).trim()
+            }
+        }
+        check(out.isNotEmpty()) { "модель вернула пустой ответ" }
+        check(out.length <= source.length * 3 / 2 + 40) { "модель ответила не по делу, текст не изменён" }
+        return out
+    }
+}

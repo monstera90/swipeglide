@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.7 (15.12)
+// Версия: 1.8 (17.12)
 
 import android.content.ComponentName
 import android.content.Context
@@ -66,6 +66,14 @@ object Prefs {
 
     fun setLearnWords(context: Context, enabled: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LEARN_WORDS, enabled).apply()
+    }
+
+    /** Считать нейросеть на GPU. По умолчанию выключено (CPU работает везде). */
+    fun aiGpu(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("ai_gpu", false)
+
+    fun setAiGpu(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("ai_gpu", enabled).apply()
     }
 
     /** Компонент-ярлык: activity-alias с LAUNCHER в AndroidManifest.xml. */

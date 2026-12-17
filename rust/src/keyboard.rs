@@ -1,4 +1,4 @@
-// Версия: 3.0 (15.12)
+// Версия: 3.1 (17.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -89,6 +89,11 @@ const IME_ACTION_NEXT: i32 = 5;
 const IME_ACTION_DONE: i32 = 6;
 /// EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING: поле просит ничего не запоминать.
 const IME_FLAG_NO_PERSONALIZED_LEARNING: i32 = 0x0100_0000;
+
+/// Клавиша, долгое нажатие на которую запускает нейросеть (точка в нижнем ряду).
+fn is_ai_key(key: &Key) -> bool {
+    key.kind == KeyKind::Char && key.label == "."
+}
 
 pub const REPEAT_DELAY_MS: i64 = 400;
 pub const REPEAT_INTERVAL_MS: i64 = 50;
@@ -274,6 +279,8 @@ pub enum Effect {
     TemplateEdit(usize),
     /// Кнопка «＋» в панели шаблонов: открыть редактор нового шаблона.
     TemplateAdd,
+    /// Долгое нажатие на точку: исправить фразу перед курсором или выделение нейросетью.
+    AiFix,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1329,6 +1336,9 @@ impl Keyboard {
 
     /// Подсказка долгого нажатия («ё» над «е»), с учётом Shift.
     fn hint_for(&self, key: &Key) -> String {
+        if is_ai_key(key) {
+            return "AI".to_string();
+        }
         match key.alt {
             Some(alt) if key.kind == KeyKind::Char => {
                 if self.shift != Shift::Off {
@@ -1550,6 +1560,7 @@ impl Keyboard {
                         self.space_anchor = Some((id, x));
                     }
                     if self.rects[idx].key.alt.is_some()
+                        || is_ai_key(&self.rects[idx].key)
                         || matches!(kind, KeyKind::ClipItem(_) | KeyKind::TemplateItem(_))
                     {
                         self.long_press = Some((id, idx, now + LONG_PRESS_MS));
@@ -1829,6 +1840,18 @@ impl Keyboard {
                 self.pressed.retain(|p| p.0 != id);
                 fx.push(Effect::Haptic);
                 fx.push(Effect::TemplateEdit(n));
+            }
+            return;
+        }
+        // Долгое нажатие на точку запускает нейросеть; сама точка не вводится.
+        if self.rects.get(idx).map_or(false, |kr| is_ai_key(&kr.key)) {
+            if self.pressed.iter().any(|p| p.0 == id && p.1 == idx) {
+                self.pressed.retain(|p| p.0 != id);
+                // Текст сейчас заменит нейросеть: набранное слово и свайп-слово забываем.
+                self.typed.clear();
+                self.swiped = None;
+                fx.push(Effect::Haptic);
+                fx.push(Effect::AiFix);
             }
             return;
         }
@@ -2523,6 +2546,18 @@ mod tests {
         k.touch(TouchAction::Move, 1, x, y + 200.0, 50, &mut fx);
         assert!(!k.tick(LONG_PRESS_MS + 10, &mut fx));
         assert!(!fx.contains(&commit("ё")));
+    }
+
+    #[test]
+    fn long_press_dot_asks_ai_and_types_nothing() {
+        let mut k = kb_lang(Lang::Ru);
+        let (x, y) = center(&k, ".");
+        let mut fx = Vec::new();
+        assert!(k.touch(TouchAction::Down, 1, x, y, 0, &mut fx).start_tick);
+        k.tick(LONG_PRESS_MS, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y, LONG_PRESS_MS + 20, &mut fx);
+        assert!(fx.contains(&Effect::AiFix));
+        assert!(!fx.contains(&commit(".")));
     }
 
     #[test]

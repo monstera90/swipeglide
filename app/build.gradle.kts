@@ -51,3 +51,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+dependencies {
+    // Локальная нейросеть (модели .litertlm). 0.16.1 собирается с Kotlin 2.2+; 0.17 и новее требуют Kotlin 2.3+.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
+}
