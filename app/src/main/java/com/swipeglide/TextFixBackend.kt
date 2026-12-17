@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.5 (17.12)
+// Версия: 2.0 (17.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -7,7 +7,9 @@ import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.InputData
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SessionConfig
 
 /** Кто исправляет текст. Сейчас это локальная модель; работа через API станет второй реализацией. */
 interface TextFixBackend : AutoCloseable {
@@ -48,14 +50,51 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
     }
 
     override fun continueText(text: String): String {
-        val instruction = listOf("continue", "length_${Prefs.aiLength(context)}", "style_${Prefs.aiStyle(context)}")
-            .joinToString("\n") { Prompts.get(context, it) }
         val temperature = when (Prefs.aiCreativity(context)) {
             0 -> 0.3
             2 -> 0.9
             else -> 0.6
         }
-        val sampler = SamplerConfig(topK = 20, topP = 0.9, temperature = temperature)
+        val turns = turns()
+        // Пустые ответы и ответы на собственный вопрос отбрасываются; даём модели три попытки.
+        repeat(3) { attempt ->
+            val sampler = SamplerConfig(topK = 20, topP = 0.9, temperature = temperature, seed = attempt)
+            val raw = if (turns == null) askChat(text, sampler) else prefill(turns, text, sampler)
+            val answer = Continuation.dropReply(text, raw)
+            if (answer.isNotEmpty()) return answer
+        }
+        error("модель не предложила продолжения, попробуйте ещё раз")
+    }
+
+    /** Разметка реплик модели; нужна, чтобы собрать запрос вручную. */
+    private class Turns(val start: String, val end: String)
+
+    // Семейство узнаём по имени выбранного файла; незнакомая модель работает через обычный чат.
+    private fun turns(): Turns? {
+        val name = ModelStore.name(context).lowercase().replace("-", "").replace("_", "")
+        return when {
+            "gemma4" in name -> Turns("<|turn>", "<turn|>")
+            "gemma3" in name -> Turns("<start_of_turn>", "<end_of_turn>")
+            else -> null
+        }
+    }
+
+    private fun instruction(key: String): String =
+        listOf(key, "length_${Prefs.aiLength(context)}", "style_${Prefs.aiStyle(context)}")
+            .joinToString("\n") { Prompts.get(context, it) }
+
+    // Текст автора кладём в начало незакрытой реплики модели: она дописывает его, а не отвечает.
+    private fun prefill(turns: Turns, text: String, sampler: SamplerConfig): String {
+        val draft = text.replace(turns.start, "").replace(turns.end, "")
+        val prompt = "${turns.start}user\n${instruction("continue_raw")}${turns.end}\n${turns.start}model\n$draft"
+        // Session не накладывает чат-шаблон: модель получает строку как есть.
+        val answer = engine.createSession(SessionConfig(samplerConfig = sampler)).use {
+            it.generateContent(listOf(InputData.Text(prompt)))
+        }
+        return answer.substringBefore(turns.end).trimStart().substringBefore('\n')
+    }
+
+    private fun askChat(text: String, sampler: SamplerConfig): String {
         // Вопрос автора подаётся отдельно, как уже отправленный: так модель реже на него отвечает.
         val cut = Continuation.questionEnd(text)
         val request = if (cut == 0) {
@@ -66,12 +105,7 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
                 (if (after.isEmpty()) "" else "После вопроса он уже написал: «$after»\n") +
                 "Ответ собеседника ещё не получен. Что отправитель напишет дальше:"
         }
-        // Ответы на собственный вопрос отбрасываются; даём модели три попытки.
-        repeat(3) {
-            val answer = Continuation.dropReply(text, ask(instruction, request, sampler))
-            if (answer.isNotEmpty()) return answer
-        }
-        error("модель отвечает на вопрос вместо продолжения, попробуйте ещё раз")
+        return ask(instruction("continue"), request, sampler)
     }
 
     // На каждый запрос — новый разговор: прошлые тексты модель не помнит.
