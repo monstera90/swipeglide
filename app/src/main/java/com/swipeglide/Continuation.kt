@@ -1,19 +1,36 @@
 package com.swipeglide
-// Версия: 1.2 (17.12)
+// Версия: 1.3 (17.12)
 
 /** Приведение ответа модели к тому, что можно дописать к тексту пользователя. */
 object Continuation {
     private val END = Regex("[.!?…]+[\"»)]*(?=\\s|$)")
 
     private val REPLY = Regex(
-        "^(у меня|вс[её] (хорошо|отлично|нормально|в порядке)|спасибо|нормально|отлично|неплохо|" +
-            "(хорошо|да|нет)[,.!]|конечно|i'm |i am |fine|good[,.!]|thanks|not bad)",
+        "^(у меня|(у нас )?вс[её] (хорошо|отлично|нормально|в порядке|по-старому|ок)|дела (хорошо|отлично|нормально|идут)|" +
+            "я (в порядке|хорошо|нормально|отлично)|тоже (хорошо|нормально|неплохо)|пока (вс[её] )?(хорошо|нормально)|" +
+            "да вс[её]|спасибо|нормально|отлично|хорошо|неплохо|потихоньку|помаленьку|(да|нет)[,.!]|конечно|" +
+            "i'm |i am |fine|good[,.!]|thanks|not bad)",
         RegexOption.IGNORE_CASE,
     )
+    private val SENTENCES = Regex("(?<=[.!?…])\\s+")
 
-    /** Текст кончается вопросом, а [answer] похож на ответ собеседника, а не на продолжение автора. */
-    fun isReply(text: String, answer: String): Boolean =
-        text.trim().endsWith("?") && REPLY.containsMatchIn(answer.trim().trimStart('"', '«', '—', '-', ' '))
+    /** Где в [text] кончается последний недавний вопрос автора (позиция после «?»); 0 — вопроса нет. */
+    fun questionEnd(text: String): Int {
+        val last = text.lastIndexOf('?')
+        return if (last < 0 || text.length - last > 300) 0 else last + 1
+    }
+
+    /**
+     * Если автор задал вопрос, отрезает от [answer] всё начиная с первого предложения, похожего на ответ
+     * собеседника. Пустая строка — весь ответ был таким.
+     */
+    fun dropReply(text: String, answer: String): String {
+        val out = answer.trim().trim('"', '«', '»').trim()
+        if (questionEnd(text) == 0) return out
+        return out.split(SENTENCES)
+            .takeWhile { !REPLY.containsMatchIn(it.trimStart('—', '–', '-', ' ', '"', '«')) }
+            .joinToString(" ")
+    }
 
     fun join(text: String, answer: String, length: Int): String {
         var out = answer.trim().removeSurrounding("\"").removeSurrounding("«", "»").trim()

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.3 (17.12)
+// Версия: 1.4 (17.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -56,17 +56,22 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
             else -> 0.6
         }
         val sampler = SamplerConfig(topK = 20, topP = 0.9, temperature = temperature)
-        val request = "Сообщение: «$text»\nЧто отправитель напишет дальше:"
-        val answer = ask(instruction, request, sampler)
-        if (!Continuation.isReply(text, answer)) return answer
-        // Модель всё же ответила на вопрос: вторая попытка с прямым указанием.
-        val second = ask(
-            instruction,
-            "$request\n(Отвечать на вопрос нельзя: ответит получатель. Напиши следующую фразу самого отправителя.)",
-            sampler,
-        )
-        check(!Continuation.isReply(text, second)) { "модель отвечает на вопрос вместо продолжения, попробуйте ещё раз" }
-        return second
+        // Вопрос автора подаётся отдельно, как уже отправленный: так модель реже на него отвечает.
+        val cut = Continuation.questionEnd(text)
+        val request = if (cut == 0) {
+            "Сообщение: «$text»\nЧто отправитель напишет дальше:"
+        } else {
+            val after = text.substring(cut).trim()
+            "Отправитель уже спросил собеседника: «${text.substring(0, cut).takeLast(300)}»\n" +
+                (if (after.isEmpty()) "" else "После вопроса он уже написал: «$after»\n") +
+                "Ответ собеседника ещё не получен. Что отправитель напишет дальше:"
+        }
+        // Ответы на собственный вопрос отбрасываются; даём модели три попытки.
+        repeat(3) {
+            val answer = Continuation.dropReply(text, ask(instruction, request, sampler))
+            if (answer.isNotEmpty()) return answer
+        }
+        error("модель отвечает на вопрос вместо продолжения, попробуйте ещё раз")
     }
 
     // На каждый запрос — новый разговор: прошлые тексты модель не помнит.
@@ -106,6 +111,9 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
             Примеры:
             Сообщение: «Как дела?»
             Что отправитель напишет дальше: Давно тебя не слышно, расскажи, что нового.
+            Отправитель уже спросил собеседника: «Как дела?»
+            После вопроса он уже написал: «Давно не общались.»
+            Что отправитель напишет дальше: Может, созвонимся на выходных?
             Сообщение: «Ты завтра свободен?»
             Что отправитель напишет дальше: Хочу встретиться и кое-что обсудить.
             Сообщение: «Привет! Я сегодня задержусь,»
