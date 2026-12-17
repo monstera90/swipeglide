@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 4.1 (17.12)
+// Версия: 4.2 (17.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -19,6 +19,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
 
@@ -27,7 +28,7 @@ import android.view.inputmethod.InputContentInfo
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
  * [wordBeforeCursor], [onUserWordsChanged],
  * [onFloatingChanged], [onFloatMoved], [openSettings], [openWords], [checkForUpdate], [onColorChanged], [onScaleChanged],
- * [onAiFix], [onAiContinue], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
+ * [onAiFix], [onAiContinue], [onAiRewrite], [onAiTask], [onAiStyle], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
  *
  * Буфер обмена (кнопка «📋» в меню): сервис следит за системным буфером и запоминает последние 10 записей —
  * текст и картинки ([clipboard]); панель с карточками рисуют Rust и [ClipboardPanel].
@@ -70,6 +71,10 @@ class SwipeGlideService : InputMethodService() {
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "extra_row" && Native.setExtraRow(Prefs.extraRow(this))) {
             keyboard?.onLayoutModeChanged()
+            keyboard?.invalidate()
+        }
+        if (key == "ai_style") {
+            Native.setAiStyle(Prefs.aiStyle(this))
             keyboard?.invalidate()
         }
         if (key == Prefs.KEY_COLOR) {
@@ -117,6 +122,7 @@ class SwipeGlideService : InputMethodService() {
         Native.setColor(Prefs.color(this))
         Native.setScale(Prefs.scale(this))
         Native.setExtraRow(Prefs.extraRow(this))
+        Native.setAiStyle(Prefs.aiStyle(this))
         keyboard = view
         Native.setClipCount(clipboard.size())
         Native.setTmplCount(templates.size())
@@ -129,6 +135,7 @@ class SwipeGlideService : InputMethodService() {
         Native.setAutoSpace(Prefs.autoSpace(this))
         // Высоту ниже пересчитает onLayoutModeChanged.
         Native.setExtraRow(Prefs.extraRow(this))
+        Native.setAiStyle(Prefs.aiStyle(this))
         // Режим и положение панели могли измениться, пока клавиатура была скрыта.
         val modeChanged = Native.setFloating(Prefs.floating(this))
         val posChanged = Native.setFloatPos(Prefs.floatX(this), Prefs.floatY(this))
@@ -464,13 +471,13 @@ class SwipeGlideService : InputMethodService() {
         super.onFinishInput()
     }
 
-    /** Кнопка «AI» в меню клавиатуры: экран нейросети. */
+    /** Кнопка «AI» в меню и в дополнительном ряду: экран нейросети. */
     fun openAi() {
         val intent = Intent(this, AiModelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(intent) }
     }
 
-    /** Кнопка «AI✓» (вызывается из Rust): исправить выделение или последнее предложение. */
+    /** Кнопка «✓» (вызывается из Rust): исправить выделение или последнее предложение. */
     fun onAiFix() {
         if (!aiReady()) return
         val connection = currentInputConnection ?: return
@@ -503,7 +510,7 @@ class SwipeGlideService : InputMethodService() {
         }
     }
 
-    /** Кнопка «AI→» (вызывается из Rust): дописать текст перед курсором. */
+    /** Кнопка «→» (вызывается из Rust): дописать текст перед курсором. */
     fun onAiContinue() {
         if (!aiReady()) return
         val connection = currentInputConnection ?: return
@@ -540,6 +547,123 @@ class SwipeGlideService : InputMethodService() {
         }
     }
 
+    /** Кнопка стиля (вызывается из Rust): запоминаем выбор и называем стиль целиком. */
+    fun onAiStyle(code: Int) {
+        Prefs.setAiStyle(this, code)
+        val title = AiStyles.styles.getOrNull(code)?.title ?: return
+        showToast("Стиль: $title", long = false)
+    }
+
+    /** Кнопка «↻» (вызывается из Rust): переписать выделение или весь текст поля в текущем стиле. */
+    fun onAiRewrite() {
+        val style = Prefs.aiStyle(this)
+        if (style == 0) {
+            showToast("Сначала выберите стиль крайней кнопкой справа.", long = false)
+            return
+        }
+        if (!aiReady()) return
+        val connection = currentInputConnection ?: return
+        val selected = connection.getSelectedText(0)?.toString().orEmpty()
+        val fromSelection = selected.isNotEmpty()
+        val original = if (fromSelection) selected else readField(connection, AI_REWRITE_CHARS).text
+        val core = original.trim()
+        if (core.isEmpty()) {
+            showToast("Нечего переписывать.", long = false)
+            return
+        }
+        if (original.length > AI_REWRITE_CHARS) {
+            showToast("Слишком длинный текст: выделите не больше $AI_REWRITE_CHARS символов.")
+            return
+        }
+        val session = inputSession
+        showToast(if (AiFixer.loaded) "Переписываю…" else "Загружаю модель…")
+        AiFixer.rewrite(applicationContext, core, style) { result ->
+            val rewritten = result.getOrElse {
+                showToast("Нейросеть не сработала: ${it.message ?: it.javaClass.simpleName}")
+                return@rewrite
+            }
+            if (rewritten == core) {
+                showToast("Менять нечего.", long = false)
+                return@rewrite
+            }
+            val value = original.takeWhile { it.isWhitespace() } + rewritten + original.takeLastWhile { it.isWhitespace() }
+            if (fromSelection) replaceText(session, original, value, true, "Переписано")
+            else replaceAll(session, original, value)
+        }
+    }
+
+    /** Кнопка «✍» (вызывается из Rust): весь текст поля — нейросети, ответ дописывается в конец. */
+    fun onAiTask() {
+        if (!aiReady()) return
+        val connection = currentInputConnection ?: return
+        val original = readField(connection, AI_TASK_CHARS).text
+        if (original.isBlank()) {
+            showToast("Сначала напишите задачу.", long = false)
+            return
+        }
+        if (original.length > AI_TASK_CHARS) {
+            showToast("Слишком длинный текст: не больше $AI_TASK_CHARS символов.")
+            return
+        }
+        val session = inputSession
+        showToast(if (AiFixer.loaded) "Дописываю задачу…" else "Загружаю модель…")
+        AiFixer.extendTask(applicationContext, original) { result ->
+            val added = result.getOrElse {
+                showToast("Нейросеть не сработала: ${it.message ?: it.javaClass.simpleName}")
+                return@extendTask
+            }
+            val target = moveToEnd(session, original)
+            if (target == null) {
+                showToast("Текст изменился — дополнение не вставлено.")
+                return@extendTask
+            }
+            target.commitText(added, 1)
+            topToast.dismiss()
+        }
+    }
+
+    // Весь текст поля: до курсора, выделение и после курсора. [end] — позиция конца текста в поле.
+    private class Field(val text: String, val end: Int)
+
+    // Читается не больше limit + 1 символа с каждой стороны: длиннее [limit] — значит, текст не влез.
+    private fun readField(connection: InputConnection, limit: Int): Field {
+        val before = connection.getTextBeforeCursor(limit + 1, 0)?.toString().orEmpty()
+        val selected = connection.getSelectedText(0)?.toString().orEmpty()
+        val after = connection.getTextAfterCursor(limit + 1, 0)?.toString().orEmpty()
+        val extracted = connection.getExtractedText(ExtractedTextRequest(), 0)
+        val cursor = if (extracted == null) before.length + selected.length
+        else extracted.startOffset + maxOf(extracted.selectionStart, extracted.selectionEnd)
+        return Field(before + selected + after, cursor + after.length)
+    }
+
+    // Ставит курсор в конец поля, если поле и весь текст остались теми же; иначе null.
+    private fun moveToEnd(session: Int, original: String): InputConnection? {
+        val connection = currentInputConnection ?: return null
+        if (session != inputSession) return null
+        val field = readField(connection, original.length)
+        if (field.text != original) return null
+        connection.setSelection(field.end, field.end)
+        // Поле могло не переставить курсор: тогда ничего не вставляем и не удаляем.
+        if (!connection.getSelectedText(0).isNullOrEmpty() || !connection.getTextAfterCursor(1, 0).isNullOrEmpty()) return null
+        if (connection.getTextBeforeCursor(original.length, 0)?.toString() != original) return null
+        return connection
+    }
+
+    // Замена всего текста поля; прежний вариант — в буфер клавиатуры.
+    private fun replaceAll(session: Int, original: String, value: String) {
+        val connection = moveToEnd(session, original)
+        if (connection == null) {
+            showToast("Текст изменился — замена не вставлена.")
+            return
+        }
+        if (clipboard.addText(original)) clipChanged()
+        connection.beginBatchEdit()
+        connection.deleteSurroundingText(original.length, 0)
+        connection.commitText(value, 1)
+        connection.endBatchEdit()
+        showToast("Переписано. Прежний текст — в буфере 📋.", long = false)
+    }
+
     // Общие проверки перед обращением к нейросети.
     private fun aiReady(): Boolean {
         if (isPasswordField(currentInputEditorInfo)) {
@@ -559,14 +683,20 @@ class SwipeGlideService : InputMethodService() {
     }
 
     // Заменяем, только если поле и текст остались теми же, что были отданы нейросети.
-    private fun replaceText(session: Int, original: String, fixed: String, fromSelection: Boolean) {
+    private fun replaceText(
+        session: Int,
+        original: String,
+        fixed: String,
+        fromSelection: Boolean,
+        verb: String = "Исправлено",
+    ) {
         val connection = currentInputConnection
         val current = if (fromSelection) connection?.getSelectedText(0)
         else connection?.getTextBeforeCursor(original.length, 0)
         if (session != inputSession || connection == null || current?.toString() != original ||
             (!fromSelection && !connection.getSelectedText(0).isNullOrEmpty())
         ) {
-            showToast("Текст изменился — исправление не вставлено.")
+            showToast("Текст изменился — замена не вставлена.")
             return
         }
         // Прежний вариант — в буфер клавиатуры, чтобы его можно было вернуть.
@@ -575,7 +705,7 @@ class SwipeGlideService : InputMethodService() {
         if (!fromSelection) connection.deleteSurroundingText(original.length, 0)
         connection.commitText(fixed, 1)
         connection.endBatchEdit()
-        showToast("Исправлено. Прежний текст — в буфере 📋.", long = false)
+        showToast("$verb. Прежний текст — в буфере 📋.", long = false)
     }
 
     // Последнее предложение текущей строки перед курсором; null — взять его целиком нельзя.
@@ -631,6 +761,12 @@ class SwipeGlideService : InputMethodService() {
 
         /** Сколько текста перед курсором видит нейросеть, когда дописывает. */
         const val AI_CONTEXT_CHARS = 600
+
+        /** Самый длинный текст для переписывания в стиле (символов). */
+        const val AI_REWRITE_CHARS = 2000
+
+        /** Самый длинный текст задачи, который дописывает нейросеть (символов). */
+        const val AI_TASK_CHARS = 4000
 
         /** Конец предыдущего предложения. */
         val SENTENCE_END = Regex("[.!?…]+[\"»)]*\\s+")

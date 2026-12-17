@@ -1,4 +1,4 @@
-// Версия: 3.1 (17.12)
+// Версия: 3.2 (17.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -171,6 +171,15 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                 .map(|_| ()),
             Effect::AiContinue => env
                 .call_method(service, "onAiContinue", "()V", &[])
+                .map(|_| ()),
+            Effect::AiRewrite => env
+                .call_method(service, "onAiRewrite", "()V", &[])
+                .map(|_| ()),
+            Effect::AiTask => env
+                .call_method(service, "onAiTask", "()V", &[])
+                .map(|_| ()),
+            Effect::AiStyle(style) => env
+                .call_method(service, "onAiStyle", "(I)V", &[JValue::Int(style)])
                 .map(|_| ()),
             Effect::TemplateAdd => env
                 .call_method(service, "onTemplateAdd", "()V", &[])
@@ -418,6 +427,20 @@ pub extern "system" fn Java_com_swipeglide_Native_setExtraRow(
     guard(0, || match lock().as_mut() {
         Some(ui) => ui.kb.set_extra_row(enabled != 0) as jboolean,
         None => 0,
+    })
+}
+
+/// Стиль нейросети для подписи кнопки дополнительного ряда.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setAiStyle(
+    _env: JNIEnv,
+    _class: JClass,
+    style: jint,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.set_ai_style(style);
+        }
     })
 }
 

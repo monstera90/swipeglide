@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.3 (17.12)
+// Версия: 1.4 (17.12)
 
 import android.content.Context
 import android.os.Handler
@@ -33,6 +33,14 @@ object AiFixer {
     /** Продолжение для [text]: только добавляемая часть, с нужным пробелом в начале. */
     fun continueText(context: Context, text: String, done: (Result<String>) -> Unit) =
         run(context, { Continuation.join(text, it.continueText(text.trim()), Prefs.aiLength(context)) }, done)
+
+    /** [text], переписанный в стиле [style]. */
+    fun rewrite(context: Context, text: String, style: Int, done: (Result<String>) -> Unit) =
+        run(context, { clean(it.rewrite(text, style), text, text.length * 2 + 100) }, done)
+
+    /** Дополнение к задаче [text]: только добавляемая часть, с разделителем в начале. */
+    fun extendTask(context: Context, text: String, done: (Result<String>) -> Unit) =
+        run(context, { Continuation.addition(text, it.extendTask(text.trim())) }, done)
 
     private fun run(context: Context, job: (TextFixBackend) -> String, done: (Result<String>) -> Unit) {
         busy = true
@@ -69,7 +77,7 @@ object AiFixer {
     }
 
     // Убираем кавычки вокруг ответа и отбрасываем пустой или явно «разговорчивый» ответ.
-    private fun clean(answer: String, source: String): String {
+    private fun clean(answer: String, source: String, limit: Int = source.length * 3 / 2 + 40): String {
         var out = answer.trim()
         for ((open, shut) in listOf('"' to '"', '«' to '»', '“' to '”')) {
             if (out.length > 1 && out.first() == open && out.last() == shut && source.first() != open) {
@@ -77,7 +85,6 @@ object AiFixer {
             }
         }
         check(out.isNotEmpty()) { "модель вернула пустой ответ" }
-        val limit = source.length * 3 / 2 + 40
         check(out.length <= limit) { "модель ответила не по делу, текст не изменён" }
         return out
     }

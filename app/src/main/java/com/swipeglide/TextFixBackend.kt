@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.0 (17.12)
+// Версия: 2.1 (17.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -18,6 +18,12 @@ interface TextFixBackend : AutoCloseable {
 
     /** Продолжение текста; тоже блокирующий вызов. */
     fun continueText(text: String): String
+
+    /** Переписать текст в стиле [style] (Prefs.aiStyle: 1…3); блокирующий вызов. */
+    fun rewrite(text: String, style: Int): String
+
+    /** Дополнение к задаче [text]: только новые предложения; блокирующий вызов. */
+    fun extendTask(text: String): String
 }
 
 /** Локальная модель .litertlm на LiteRT-LM. Конструктор загружает её в память. */
@@ -65,6 +71,18 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
         }
         error("модель не предложила продолжения, попробуйте ещё раз")
     }
+
+    override fun rewrite(text: String, style: Int): String {
+        val instruction = Prompts.get(context, "rewrite") + "\n" + Prompts.get(context, "rewrite_$style")
+        return ask(instruction, "Перепиши текст:\n$text", SamplerConfig(topK = 20, topP = 0.9, temperature = 0.4))
+    }
+
+    // Обычный чат, а не дописывание реплики: модели нужна инструкция, что именно добавить.
+    override fun extendTask(text: String): String = ask(
+        Prompts.get(context, "task"),
+        "Задача: $text\nДополнение:",
+        SamplerConfig(topK = 40, topP = 0.9, temperature = 0.5),
+    )
 
     /** Разметка реплик модели; нужна, чтобы собрать запрос вручную. */
     private class Turns(val start: String, val end: String)

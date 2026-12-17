@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.3 (17.12)
+// Версия: 1.4 (17.12)
 
 /** Приведение ответа модели к тому, что можно дописать к тексту пользователя. */
 object Continuation {
@@ -51,6 +51,34 @@ object Continuation {
         val space = !text.last().isWhitespace() && (out.first().isLetterOrDigit() || out.first() in "—–(«")
         return if (space) " $out" else out
     }
+
+    /**
+     * Дополнение к задаче [text] из ответа модели: без повтора текста автора и с разделителем в начале.
+     * Незаконченную фразу перед дополнением закрываем точкой, сам текст автора не меняется.
+     */
+    fun addition(text: String, answer: String): String {
+        val head = text.trim()
+        var out = answer.trim().removeSurrounding("\"").removeSurrounding("«", "»").trim()
+        // Модель могла повторить задачу целиком или подписать ответ.
+        out = out.removePrefix("Задача:").trim().removePrefix(head).trim().removePrefix("Дополнение:").trim()
+        out = dropRepeat(head, out)
+        val ends = END.findAll(out).take(TASK_SENTENCES).toList()
+        if (ends.isNotEmpty()) out = out.substring(0, ends.last().range.last + 1)
+        check(out.isNotEmpty()) { "модель не предложила дополнения" }
+        check(out.length <= TASK_CHARS) { "модель ответила слишком длинно, текст не изменён" }
+        val open = head.last() in ",:;—–-"
+        val finished = END.findAll(head).lastOrNull()?.range?.last == head.lastIndex
+        if (!open) out = out.replaceFirstChar { it.uppercase() }
+        val separator = when {
+            text.last().isWhitespace() -> ""
+            open || finished -> " "
+            else -> ". "
+        }
+        return separator + out
+    }
+
+    private const val TASK_SENTENCES = 6
+    private const val TASK_CHARS = 1500
 
     // Модели любят повторить начало: убираем самый длинный повтор конца текста (целыми словами).
     private fun dropRepeat(head: String, answer: String): String {

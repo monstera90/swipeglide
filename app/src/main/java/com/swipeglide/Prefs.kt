@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.10 (17.12)
+// Версия: 1.11 (17.12)
 
 import android.content.ComponentName
 import android.content.Context
@@ -84,7 +84,7 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("ai_gpu", enabled).apply()
     }
 
-    /** Стиль нейросети: 0 — только ошибки, 1 — разговорный, 2 — деловой, 3 — литературный. */
+    /** Стиль нейросети: 0 — как у автора, 1 — разговорный, 2 — официальный, 3 — литературный. */
     fun aiStyle(context: Context): Int = aiInt(context, "ai_style", 0)
     fun setAiStyle(context: Context, value: Int) = setAiInt(context, "ai_style", value)
 

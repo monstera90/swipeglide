@@ -1,4 +1,4 @@
-// Версия: 3.4 (17.12)
+// Версия: 3.5 (17.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -276,10 +276,16 @@ pub enum Effect {
     TemplateEdit(usize),
     /// Кнопка «＋» в панели шаблонов: открыть редактор нового шаблона.
     TemplateAdd,
-    /// Кнопка «AI✓»: исправить фразу перед курсором или выделение нейросетью.
+    /// Кнопка «✓»: исправить фразу перед курсором или выделение нейросетью.
     AiFix,
-    /// Кнопка «AI→»: дописать текст перед курсором нейросетью.
+    /// Кнопка «→»: дописать текст перед курсором нейросетью.
     AiContinue,
+    /// Кнопка «↻»: переписать выделение или весь текст поля в текущем стиле.
+    AiRewrite,
+    /// Кнопка «✍»: отдать нейросети весь текст поля и дописать задачу.
+    AiTask,
+    /// Стиль переключили кнопкой ряда (код — как в Prefs.aiStyle): Android сохраняет выбор.
+    AiStyle(i32),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -416,6 +422,9 @@ pub struct Keyboard {
     symbol_rows: Vec<Vec<Key>>,
     /// Показывать дополнительный ряд кнопок над клавиатурой (настройка).
     extra_row: bool,
+    /// Стиль нейросети (Prefs.aiStyle): 0 — как у автора, 1 — разговорный, 2 — официальный,
+    /// 3 — литературный. Нужен для подписи кнопки стиля.
+    ai_style: i32,
     rects: Vec<KeyRect>,
     /// (id пальца, индекс в `rects`)
     pressed: Vec<(i32, usize)>,
@@ -483,6 +492,7 @@ impl Keyboard {
             letters: layout::letters(Lang::Ru),
             symbol_rows: layout::symbols(),
             extra_row: false,
+            ai_style: 0,
             rects: Vec::new(),
             pressed: Vec::new(),
             repeat_pointer: None,
@@ -520,6 +530,11 @@ impl Keyboard {
         self.extra_row = on;
         self.rebuild_rects();
         true
+    }
+
+    /// Стиль нейросети выбран в настройках (или прочитан при запуске).
+    pub fn set_ai_style(&mut self, style: i32) {
+        self.ai_style = style;
     }
 
     /// Сколько рядов у клавиатуры вместе с дополнительным.
@@ -1359,6 +1374,12 @@ impl Keyboard {
                     "⇧".to_string()
                 }
             }
+            KeyKind::AiStyle => match self.ai_style {
+                1 => "Разг".to_string(),
+                2 => "Офиц".to_string(),
+                3 => "Лит".to_string(),
+                _ => key.label.clone(),
+            },
             _ => key.label.clone(),
         }
     }
@@ -1432,6 +1453,9 @@ impl Keyboard {
                         | KeyKind::AiOpen
                         | KeyKind::AiContinue
                         | KeyKind::AiFix
+                        | KeyKind::AiRewrite
+                        | KeyKind::AiTask
+                        | KeyKind::AiStyle
                         | KeyKind::Stub
                         | KeyKind::TemplateItem(_)
                 ) {
@@ -2112,16 +2136,26 @@ impl Keyboard {
             KeyKind::AiOpen => {
                 fx.push(Effect::OpenAi);
             }
-            KeyKind::AiContinue | KeyKind::AiFix => {
+            KeyKind::AiContinue | KeyKind::AiFix | KeyKind::AiRewrite | KeyKind::AiTask => {
                 // Текст сейчас изменит нейросеть: набранное и свайп-слово забываем.
                 self.typed.clear();
                 self.swiped = None;
                 self.space_after = None;
-                fx.push(if kind == KeyKind::AiFix {
-                    Effect::AiFix
-                } else {
-                    Effect::AiContinue
+                fx.push(match kind {
+                    KeyKind::AiFix => Effect::AiFix,
+                    KeyKind::AiRewrite => Effect::AiRewrite,
+                    KeyKind::AiTask => Effect::AiTask,
+                    _ => Effect::AiContinue,
                 });
+            }
+            KeyKind::AiStyle => {
+                // По кругу: разговорный → литературный → официальный.
+                self.ai_style = match self.ai_style {
+                    1 => 3,
+                    3 => 2,
+                    _ => 1,
+                };
+                fx.push(Effect::AiStyle(self.ai_style));
             }
             KeyKind::Stub => {}
             KeyKind::WordsOpen => {
@@ -2581,12 +2615,24 @@ mod tests {
     }
 
     #[test]
+    fn extra_row_style_button_cycles() {
+        let mut k = kb_lang(Lang::Ru);
+        k.set_extra_row(true);
+        for style in [1, 3, 2, 1] {
+            assert!(tap_kind(&mut k, KeyKind::AiStyle).contains(&Effect::AiStyle(style)));
+        }
+    }
+
+    #[test]
     fn extra_row_adds_eleven_keys_with_ai_first() {
         let mut k = kb_lang(Lang::Ru);
         let low = k.height_px();
         assert!(k.set_extra_row(true));
         assert!(k.height_px() > low);
         assert_eq!(layout::extra_row().len(), 11);
+        assert!(tap_kind(&mut k, KeyKind::AiOpen).contains(&Effect::OpenAi));
+        assert!(tap_kind(&mut k, KeyKind::AiRewrite).contains(&Effect::AiRewrite));
+        assert!(tap_kind(&mut k, KeyKind::AiTask).contains(&Effect::AiTask));
         assert!(tap_kind(&mut k, KeyKind::AiContinue).contains(&Effect::AiContinue));
         assert!(tap_kind(&mut k, KeyKind::AiFix).contains(&Effect::AiFix));
     }

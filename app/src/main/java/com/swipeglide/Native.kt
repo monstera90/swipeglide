@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.2 (17.12)
+// Версия: 2.3 (17.12)
 
 import android.graphics.Canvas
 
@@ -27,6 +27,9 @@ object Native {
 
     /** Дополнительный ряд кнопок над клавиатурой. true — высота изменилась. */
     @JvmStatic external fun setExtraRow(enabled: Boolean): Boolean
+
+    /** Стиль нейросети (Prefs.aiStyle) для подписи кнопки дополнительного ряда. */
+    @JvmStatic external fun setAiStyle(style: Int)
 
     /** Ставить ли пробел после слова, введённого свайпом (настройка «Ставить пробел автоматически»). */
     @JvmStatic external fun setAutoSpace(enabled: Boolean)
