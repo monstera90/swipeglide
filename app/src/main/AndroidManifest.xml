@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Версия: 1.7 (17.12) -->
+<!-- Версия: 1.8 (17.12) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Самообновление: проверка релиза на GitHub и установка скачанного APK -->
@@ -32,6 +32,12 @@
             android:name=".UserWordsActivity"
             android:exported="false"
             android:label="Мои слова" />
+
+        <!-- Синхронизация между устройствами: открывается с экрана настроек -->
+        <activity
+            android:name=".SyncActivity"
+            android:exported="false"
+            android:label="Синхронизация" />
 
         <!-- Ярлык приложения в списке программ. Его включает и выключает галочка
              «Показывать ярлык приложения» (Prefs.setShowIcon) — поэтому LAUNCHER висит на alias. -->

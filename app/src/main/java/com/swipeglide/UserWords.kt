@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.1 (15.12)
+// Версия: 1.2 (17.12)
 
 import android.content.Context
 import android.os.Handler
@@ -23,6 +23,30 @@ object UserWords {
     /** Файлы уже поставлены в очередь на чтение в Rust (чтобы экран слов не читал пустой словарь). */
     @Volatile
     private var loadQueued = false
+
+    /** Коды языков личного словаря. */
+    val LANGS: List<Int> get() = files.map { it.first }
+
+    /** То же число, что `MAX_USER_WORDS` в rust/src/dictionary.rs. */
+    const val MAX_PER_LANG = 5000
+
+    /** Выполнить [action] в главном потоке, когда файлы словаря уже прочитаны в Rust. */
+    fun whenLoaded(context: Context, action: () -> Unit) {
+        val dir = context.filesDir
+        io.execute {
+            if (!loadQueued) {
+                loadQueued = true
+                readFiles(dir)
+            }
+            main.post { action() }
+        }
+    }
+
+    /** Заменить словарь языка целиком (синхронизация) и сохранить. */
+    fun replace(context: Context, lang: Int, text: String) {
+        Native.userDictLoad(lang, text)
+        save(context)
+    }
 
     /** Слово личного словаря и сколько раз оно набрано. */
     class Entry(val lang: Int, val word: String, val count: Int)

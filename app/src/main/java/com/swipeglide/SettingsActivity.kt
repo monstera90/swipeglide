@@ -1,7 +1,8 @@
 package com.swipeglide
-// Версия: 1.9 (17.12)
+// Версия: 1.10 (17.12)
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.CheckBox
@@ -21,14 +22,19 @@ class SettingsActivity : Activity(), View.OnClickListener {
         // Словари нужны до построения экрана: он показывает, сколько слов загружено.
         Dictionaries.load(this)
         Native.settingsCreate(this)
+        // При каждом открытии экрана тихо проверяем, нет ли новой сборки на GitHub.
+        // Проверка вручную — кнопка в меню самой клавиатуры (SwipeGlideService.checkForUpdate).
+        updater.check(manual = false)
+    }
+
+    // В onResume: синхронизация могла изменить настройки, пока был открыт её экран.
+    override fun onResume() {
+        super.onResume()
         // Галочку создаёт Rust, а её состояние хранится в настройках.
         findViewById<CheckBox>(ID_EXTRA_ROW)?.isChecked = Prefs.extraRow(this)
         findViewById<CheckBox>(ID_AUTO_SPACE)?.isChecked = Prefs.autoSpace(this)
         findViewById<CheckBox>(ID_LEARN_WORDS)?.isChecked = Prefs.learnWords(this)
         findViewById<CheckBox>(ID_SHOW_ICON)?.isChecked = Prefs.showIcon(this)
-        // При каждом открытии экрана тихо проверяем, нет ли новой сборки на GitHub.
-        // Проверка вручную — кнопка в меню самой клавиатуры (SwipeGlideService.checkForUpdate).
-        updater.check(manual = false)
     }
 
     /** Вызывается из Rust по кнопке «Очистить мои слова». */
@@ -38,6 +44,10 @@ class SettingsActivity : Activity(), View.OnClickListener {
     }
 
     override fun onClick(v: View) {
+        if (v.id == ID_SYNC) {
+            startActivity(Intent(this, SyncActivity::class.java))
+            return
+        }
         if (v.id == ID_EXTRA_ROW) {
             Prefs.setExtraRow(this, (v as CheckBox).isChecked)
             return
@@ -68,6 +78,9 @@ class SettingsActivity : Activity(), View.OnClickListener {
     private companion object {
         /** Совпадает с ID_EXTRA_ROW в rust/src/settings.rs. */
         const val ID_EXTRA_ROW = 1011
+
+        /** Совпадает с ID_SYNC в rust/src/settings.rs. */
+        const val ID_SYNC = 1012
 
         /** Совпадает с ID_AUTO_SPACE в rust/src/settings.rs. */
         const val ID_AUTO_SPACE = 1005

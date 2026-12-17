@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.1 (15.12)
+// Версия: 1.2 (17.12)
 
 import android.content.Context
 import org.json.JSONArray
@@ -66,6 +66,10 @@ class TemplateStore(context: Context) {
         all.removeAt(index)
         return save(all)
     }
+
+    /** Заменить весь список (синхронизация). Лишнее сверх [MAX] не берётся. */
+    @Synchronized
+    fun replaceAll(all: List<String>): Boolean = save(all.take(MAX))
 
     private fun save(all: List<String>): Boolean = runCatching {
         file.parentFile?.mkdirs()

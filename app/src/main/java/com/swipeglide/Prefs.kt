@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.11 (17.12)
+// Версия: 1.12 (17.12)
 
 import android.content.ComponentName
 import android.content.Context
@@ -105,6 +105,27 @@ object Prefs {
 
     private fun setAiInt(context: Context, key: String, value: Int) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(key, value).apply()
+    }
+
+    // Только то, что имеет смысл на любом устройстве: без языка, высоты, плавающего режима и GPU.
+    private val SYNC_BOOLEANS = listOf(KEY_AUTO_SPACE, KEY_LEARN_WORDS, "extra_row")
+    private val SYNC_INTS = listOf(KEY_COLOR, "ai_style", "ai_length", "ai_creativity", "ai_idle")
+
+    /** Настройки для синхронизации: только те, что пользователь хоть раз менял. */
+    fun syncSnapshot(context: Context): Map<String, String> {
+        val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val out = LinkedHashMap<String, String>()
+        for (key in SYNC_BOOLEANS) if (p.contains(key)) out[key] = p.getBoolean(key, false).toString()
+        for (key in SYNC_INTS) if (p.contains(key)) out[key] = p.getInt(key, 0).toString()
+        return out
+    }
+
+    /** Записать пришедшие настройки; незнакомые ключи пропускаются. */
+    fun syncApply(context: Context, values: Map<String, String>) {
+        val edit = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+        for (key in SYNC_BOOLEANS) values[key]?.let { edit.putBoolean(key, it == "true") }
+        for (key in SYNC_INTS) values[key]?.toIntOrNull()?.let { edit.putInt(key, it) }
+        edit.apply()
     }
 
     /** Компонент-ярлык: activity-alias с LAUNCHER в AndroidManifest.xml. */

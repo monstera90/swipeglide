@@ -1,4 +1,4 @@
-// Версия: 1.10 (17.12)
+// Версия: 1.11 (17.12)
 //! Экран-помощник: включить клавиатуру, выбрать её и проверить набор.
 //! Интерфейс собирается из Rust через JNI; Activity-оболочка на Kotlin
 //! реализует View.OnClickListener и передаёт нажатия сюда.
@@ -27,6 +27,8 @@ const ID_CLEAR_WORDS: i32 = 1007;
 const ID_SHOW_ICON: i32 = 1010;
 /// Галочка «Дополнительный ряд кнопок» (состояние — в Kotlin: Prefs.extraRow).
 const ID_EXTRA_ROW: i32 = 1011;
+/// Кнопка «Синхронизация» (экран открывает Kotlin: SettingsActivity).
+const ID_SYNC: i32 = 1012;
 
 const INTRO: &str = "SwipeGlide — клавиатура (каркас).\n\n\
 1. Включите её в настройках.\n\
@@ -183,6 +185,8 @@ pub fn build(env: &mut JNIEnv, activity: &JObject) -> JResult<()> {
         "Показывать ярлык приложения",
     )?;
     add_button(env, &column, activity, ID_CLEAR_WORDS, "Очистить мои слова")?;
+
+    add_button(env, &column, activity, ID_SYNC, "Синхронизация устройств")?;
 
     let status = env.new_object(
         "android/widget/TextView",
