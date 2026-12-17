@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.1 (17.12)
+// Версия: 2.2 (17.12)
 
 import android.app.Activity
 import android.content.Intent
@@ -52,6 +52,8 @@ class AiModelActivity : Activity() {
             isChecked = Prefs.extraRow(this@AiModelActivity)
             setOnCheckedChangeListener { _, on -> Prefs.setExtraRow(this@AiModelActivity, on) }
         })
+
+        button("Промпты функций →") { startActivity(Intent(this, PromptsActivity::class.java)) }
 
         header("Модель")
         status = note("")
