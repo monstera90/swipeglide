@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.2 (17.12)
+// Версия: 2.3 (17.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -22,12 +22,15 @@ interface TextFixBackend : AutoCloseable {
     /** Переписать текст в стиле [style] (Prefs.aiStyle: 1…3); блокирующий вызов. */
     fun rewrite(text: String, style: Int): String
 
-    /** Дополнение к задаче [text]: только новые предложения; блокирующий вызов. */
-    fun extendTask(text: String): String
+    /** Дополнение к задаче [text]; блокирующий вызов. */
+    fun extendTask(text: String): TaskReply
 
     /** Смайлики для пронумерованных предложений: ответ строками «номер: смайлик»; блокирующий вызов. */
     fun emoji(numbered: String, style: Int): String
 }
+
+/** Ответ на «✍»; [continued] — модель дописывала сам текст автора, а не отвечала отдельной репликой. */
+class TaskReply(val text: String, val continued: Boolean)
 
 /** Локальная модель .litertlm на LiteRT-LM. Конструктор загружает её в память. */
 class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBackend {
@@ -68,7 +71,8 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
         // Пустые ответы и ответы на собственный вопрос отбрасываются; даём модели три попытки.
         repeat(3) { attempt ->
             val sampler = SamplerConfig(topK = 20, topP = 0.9, temperature = temperature, seed = attempt)
-            val raw = if (turns == null) askChat(text, sampler) else prefill(turns, text, sampler)
+            val raw = if (turns == null) askChat(text, sampler)
+            else prefill(turns, instruction("continue_raw"), text, sampler).substringBefore('\n')
             val answer = Continuation.dropReply(text, raw)
             if (answer.isNotEmpty()) return answer
         }
@@ -80,12 +84,22 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
         return ask(instruction, "Перепиши текст:\n$text", SamplerConfig(topK = 20, topP = 0.9, temperature = 0.4))
     }
 
-    // Обычный чат, а не дописывание реплики: модели нужна инструкция, что именно добавить.
-    override fun extendTask(text: String): String = ask(
-        Prompts.get(context, "task"),
-        "Задача: $text\nДополнение:",
-        SamplerConfig(topK = 40, topP = 0.9, temperature = 0.5),
-    )
+    // Как у «→»: текст задачи — начало реплики самой модели, иначе она отвечает на него.
+    // Незнакомая модель работает через обычный чат: ей нужна инструкция, что именно добавить.
+    override fun extendTask(text: String): TaskReply {
+        val turns = turns()
+        repeat(3) { attempt ->
+            val sampler = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.5, seed = attempt)
+            val raw = if (turns == null) {
+                ask(Prompts.get(context, "task"), "Задача: $text\nДополнение:", sampler)
+            } else {
+                prefill(turns, Prompts.get(context, "task_raw"), text, sampler).substringBefore("\n\n")
+            }
+            val answer = Continuation.dropReply(text, raw)
+            if (answer.isNotEmpty()) return TaskReply(answer, turns != null)
+        }
+        error("модель не предложила дополнения, попробуйте ещё раз")
+    }
 
     override fun emoji(numbered: String, style: Int): String {
         // Список разрешённых добавляется кодом: правка промпта не разойдётся с фильтром ответа.
@@ -112,14 +126,14 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
             .joinToString("\n") { Prompts.get(context, it) }
 
     // Текст автора кладём в начало незакрытой реплики модели: она дописывает его, а не отвечает.
-    private fun prefill(turns: Turns, text: String, sampler: SamplerConfig): String {
+    private fun prefill(turns: Turns, instruction: String, text: String, sampler: SamplerConfig): String {
         val draft = text.replace(turns.start, "").replace(turns.end, "")
-        val prompt = "${turns.start}user\n${instruction("continue_raw")}${turns.end}\n${turns.start}model\n$draft"
+        val prompt = "${turns.start}user\n$instruction${turns.end}\n${turns.start}model\n$draft"
         // Session не накладывает чат-шаблон: модель получает строку как есть.
         val answer = engine.createSession(SessionConfig(samplerConfig = sampler)).use {
             it.generateContent(listOf(InputData.Text(prompt)))
         }
-        return answer.substringBefore(turns.end).trimStart().substringBefore('\n')
+        return answer.substringBefore(turns.end).trimStart()
     }
 
     private fun askChat(text: String, sampler: SamplerConfig): String {

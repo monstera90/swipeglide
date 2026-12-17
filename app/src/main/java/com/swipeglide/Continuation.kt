@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.4 (17.12)
+// Версия: 1.5 (17.12)
 
 /** Приведение ответа модели к тому, что можно дописать к тексту пользователя. */
 object Continuation {
@@ -48,6 +48,20 @@ object Continuation {
         check(out.isNotEmpty()) { "модель не предложила продолжения" }
         check(out.length <= if (length == 2) 800 else 400) { "модель ответила слишком длинно, текст не изменён" }
         if (finished) out = out.replaceFirstChar { it.uppercase() }
+        val space = !text.last().isWhitespace() && (out.first().isLetterOrDigit() || out.first() in "—–(«")
+        return if (space) " $out" else out
+    }
+
+    /** Задача [text], дописанная моделью с того же места: точку и заглавную букву перед продолжением не навязываем. */
+    fun joinTask(text: String, answer: String): String {
+        var out = answer.trim().removeSurrounding("\"").removeSurrounding("«", "»").trim()
+        val head = text.trim()
+        out = dropRepeat(head, out)
+        val ends = END.findAll(out).take(TASK_SENTENCES).toList()
+        if (ends.isNotEmpty()) out = out.substring(0, ends.last().range.last + 1)
+        check(out.isNotEmpty()) { "модель не предложила дополнения" }
+        check(out.length <= TASK_CHARS) { "модель ответила слишком длинно, текст не изменён" }
+        if (END.findAll(head).lastOrNull()?.range?.last == head.lastIndex) out = out.replaceFirstChar { it.uppercase() }
         val space = !text.last().isWhitespace() && (out.first().isLetterOrDigit() || out.first() in "—–(«")
         return if (space) " $out" else out
     }
