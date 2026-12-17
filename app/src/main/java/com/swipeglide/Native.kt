@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.3 (17.12)
+// Версия: 2.4 (17.12)
 
 import android.graphics.Canvas
 
@@ -93,6 +93,9 @@ object Native {
 
     /** Граница карточки записи index в px: side 0 — left, 1 — top, 2 — right, 3 — bottom; index < 0 — вся панель. −1 — нет. */
     @JvmStatic external fun clipCard(index: Int, side: Int): Int
+
+    /** Закрыть панель буфера обмена или шаблонов: клавиатура возвращается к буквам, ничего не вставляется. true — панель была открыта. */
+    @JvmStatic external fun closePanels(): Boolean
 
     /** Цвет подписей клавиатуры (ARGB): им рисуется текст записей. */
     @JvmStatic external fun clipInk(): Int

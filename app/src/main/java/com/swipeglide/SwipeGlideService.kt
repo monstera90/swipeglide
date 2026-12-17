@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 4.5 (17.12)
+// Версия: 4.6 (17.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -35,6 +35,8 @@ import android.view.inputmethod.InputContentInfo
  *
  * Шаблоны сообщений (кнопка «📝» в меню): свои тексты пользователя ([templates]), которые вставляются
  * одним нажатием; добавляются и правятся в [TemplateEditorActivity].
+ *
+ * Содержимое буфера обмена и шаблонов показывает [panels] — меню над клавиатурой в правой половине экрана.
  */
 class SwipeGlideService : InputMethodService() {
 
@@ -58,6 +60,9 @@ class SwipeGlideService : InputMethodService() {
 
     /** Шаблоны сообщений (до 10 текстов, добавленных самим пользователем). */
     val templates: TemplateStore by lazy { TemplateStore(this) }
+
+    /** Меню шаблонов и буфера обмена над клавиатурой (см. PanelOverlay). */
+    val panels: PanelOverlay by lazy { PanelOverlay(this) }
 
     private val clipManager by lazy { getSystemService(ClipboardManager::class.java) }
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -104,12 +109,14 @@ class SwipeGlideService : InputMethodService() {
 
     override fun onWindowHidden() {
         topToast.dismiss()
+        panels.close()
         SyncManager.auto(applicationContext)
         super.onWindowHidden()
     }
 
     override fun onDestroy() {
         topToast.dismiss()
+        panels.close()
         AiFixer.unload()
         runCatching { clipManager?.removePrimaryClipChangedListener(clipListener) }
         Prefs.unlisten(this, prefsListener)
@@ -135,6 +142,7 @@ class SwipeGlideService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        panels.close()
         SyncManager.auto(applicationContext)
         // Галочки могли переключить на экране настроек, пока клавиатура была скрыта.
         Native.setAutoSpace(Prefs.autoSpace(this))
@@ -370,6 +378,8 @@ class SwipeGlideService : InputMethodService() {
     private fun clipChanged() {
         Native.setClipCount(clipboard.size())
         keyboard?.invalidate()
+        // Открытое меню буфера над клавиатурой показывает уже новый список.
+        panels.refresh()
     }
 
     /**
@@ -491,6 +501,7 @@ class SwipeGlideService : InputMethodService() {
     }
 
     override fun onFinishInput() {
+        panels.close()
         inputSession++
         super.onFinishInput()
     }

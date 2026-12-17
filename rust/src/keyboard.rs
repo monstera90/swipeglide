@@ -1,4 +1,4 @@
-// Версия: 3.9 (17.12)
+// Версия: 4.0 (17.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -44,6 +44,8 @@
 //! Kotlin, он же рисует их содержимое поверх карточек; Rust знает только их число (`set_clip_count`)
 //! и места карточек (`clip_card`). Касание карточки — `Effect::ClipPaste`, долгое нажатие —
 //! `Effect::ClipDelete`, кнопка «🗑» слева над «←» — `Effect::ClipClear`. «←» закрывает панель.
+//! В приложении содержимое панелей показывает меню над клавиатурой (Kotlin, `PanelOverlay`): сразу после
+//! открытия панели Kotlin вызывает `close_panels`, и клавиатура остаётся буквами.
 //!
 //! Дополнительный ряд (ряд ИИ-кнопок) несёт и кнопки буфера обмена и частых фраз (шаблонов): они
 //! стоят в нём сразу после «:)» и нарисованы простыми контурными значками (`icons`). Нажатие
@@ -933,6 +935,24 @@ impl Keyboard {
     /// Открыта ли панель шаблонов.
     pub fn tmpl_open(&self) -> bool {
         self.menu && self.tmpl
+    }
+
+    /// Закрыть панель буфера обмена или шаблонов и вернуться к буквам (как после нажатия карточки,
+    /// но ничего не вставляется). Kotlin вызывает это сразу после открытия панели: содержимое
+    /// показывает своё окно над клавиатурой (`PanelOverlay`), а сама клавиатура остаётся буквами.
+    /// `true` — панель была открыта.
+    pub fn close_panels(&mut self) -> bool {
+        if !(self.menu && (self.clip || self.tmpl)) {
+            return false;
+        }
+        self.menu = false;
+        self.panel_from_row = false;
+        self.clip = false;
+        self.tmpl = false;
+        self.symbols = false;
+        self.tmpl_drag = None;
+        self.rebuild_rects();
+        true
     }
 
     /// Вся область панели шаблонов (px); `None` — панель закрыта.
@@ -4456,6 +4476,17 @@ mod tests {
         // Пустой буфер — карточек нет, а область панели есть.
         assert!(k.set_clip_count(0));
         assert!(k.clip_card(0).is_none() && k.clip_panel().is_some());
+    }
+
+    #[test]
+    fn close_panels_returns_to_letters_without_pasting() {
+        let mut k = kb_clip(3);
+        assert!(k.close_panels());
+        assert!(!k.menu_open() && !k.clip_open());
+        assert!(!k.close_panels(), "закрывать больше нечего");
+        let mut t = kb_tmpl(3);
+        assert!(t.close_panels());
+        assert!(!t.menu_open() && !t.tmpl_open());
     }
 
     #[test]

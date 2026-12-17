@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.5 (15.12)
+// Версия: 1.6 (17.12)
 
 import android.content.Context
 import android.graphics.Canvas
@@ -120,6 +120,7 @@ class KeyboardView(context: Context, private val service: SwipeGlideService) : V
     }
 
     override fun onDetachedFromWindow() {
+        service.panels.close()
         removeCallbacks(ticker)
         Native.touch(3, 0, 0f, 0f, SystemClock.uptimeMillis())
         super.onDetachedFromWindow()
@@ -139,6 +140,8 @@ class KeyboardView(context: Context, private val service: SwipeGlideService) : V
         var flags = 0
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                // Любое касание клавиатуры закрывает меню шаблонов / буфера над ней.
+                service.panels.close()
                 val i = e.actionIndex
                 flags = Native.touch(0, e.getPointerId(i), e.getX(i), e.getY(i), t)
             }
@@ -152,6 +155,20 @@ class KeyboardView(context: Context, private val service: SwipeGlideService) : V
                 flags = Native.touch(1, e.getPointerId(i), e.getX(i), e.getY(i), t)
             }
             MotionEvent.ACTION_CANCEL -> flags = Native.touch(3, 0, 0f, 0f, t)
+        }
+        // Нажали 📋 или 📝: содержимое показывает меню над клавиатурой (PanelOverlay), а сама
+        // клавиатура сразу возвращается к буквам.
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_POINTER_UP) {
+            val panel = when {
+                Native.clipOpen() -> PanelOverlay.Kind.CLIPBOARD
+                Native.tmplOpen() -> PanelOverlay.Kind.TEMPLATES
+                else -> null
+            }
+            if (panel != null) {
+                Native.closePanels()
+                flags = flags or 1
+                service.panels.show(this, panel)
+            }
         }
         if ((flags and 1) != 0) invalidate()
         if ((flags and 2) != 0) {

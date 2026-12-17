@@ -1,4 +1,4 @@
-// Версия: 3.3 (17.12)
+// Версия: 3.4 (17.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -627,6 +627,18 @@ pub extern "system" fn Java_com_swipeglide_Native_clipCard(
             }
         }
         None => -1,
+    })
+}
+
+/// Закрыть панель буфера обмена или шаблонов (клавиатура возвращается к буквам). `true` — панель была открыта.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_closePanels(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.close_panels() as jboolean,
+        None => 0,
     })
 }
 
