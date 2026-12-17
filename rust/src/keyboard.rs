@@ -1,4 +1,4 @@
-// Версия: 3.8 (17.12)
+// Версия: 3.9 (17.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -46,7 +46,7 @@
 //! `Effect::ClipDelete`, кнопка «🗑» слева над «←» — `Effect::ClipClear`. «←» закрывает панель.
 //!
 //! Дополнительный ряд (ряд ИИ-кнопок) несёт и кнопки буфера обмена и частых фраз (шаблонов): они
-//! стоят в нём сразу после «🙂» и нарисованы простыми контурными значками (`icons`). Нажатие
+//! стоят в нём сразу после «:)» и нарисованы простыми контурными значками (`icons`). Нажатие
 //! открывает ту же панель, что и из меню, но «←» из неё возвращает прямо на клавиатуру
 //! (`panel_from_row`). Если ряд выключен, кнопки остаются в нижнем ряду меню, как раньше. На раскладке
 //! цифр и знаков вместо ряда ИИ-кнопок стоит пустой ряд — десять заглушек (`symbols_extra_row`).
@@ -297,7 +297,7 @@ pub enum Effect {
     AiRewrite,
     /// Кнопка «✍»: отдать нейросети весь текст поля и дописать задачу.
     AiTask,
-    /// Кнопка «🙂»: расставить смайлики в выделении или во всём тексте поля.
+    /// Кнопка «:)»: расставить смайлики в выделении или во всём тексте поля.
     AiEmoji,
     /// Стиль переключили кнопкой ряда (код — как в Prefs.aiStyle): Android сохраняет выбор.
     AiStyle(i32),
@@ -1148,7 +1148,7 @@ impl Keyboard {
         if let Some(b) = self.format_box() {
             let w = (b.right - b.left) / 4.0;
             let g = self.gap() / 2.0;
-            for (i, (label, bit)) in [("Ж", 1u8), ("К", 2), ("Ч\u{332}", 4), ("З\u{336}", 8)]
+            for (i, (label, bit)) in [("Ж", 1u8), ("К", 2), ("Ч\u{332}", 4), ("З", 8)]
                 .into_iter()
                 .enumerate()
             {
@@ -1210,8 +1210,10 @@ impl Keyboard {
             // от режима: в плавающем режиме кнопки «↕» нет, и её колонка остаётся пустой.
             let bottom = self.row_count().saturating_sub(1);
             let above = self.row_count().saturating_sub(2);
-            let mut tools: Vec<(&str, KeyKind)> = vec![("AI", KeyKind::AiOpen)];
+            // «AI» живёт в ряду ИИ-кнопок над буквами; в меню она нужна, только пока ряд выключен.
+            let mut tools: Vec<(&str, KeyKind)> = Vec::new();
             if !self.extra_row {
+                tools.push(("AI", KeyKind::AiOpen));
                 tools.push(("📋", KeyKind::ClipOpen));
                 tools.push(("📝", KeyKind::TemplateOpen));
             }
@@ -1414,7 +1416,7 @@ impl Keyboard {
                 KeyKind::Settings => 0.62,
                 // В ряду ИИ-кнопок значок помельче: кнопка там уже, чем кнопка меню. В меню те же
                 // кнопки подписаны эмодзи и значка не имеют.
-                KeyKind::ClipOpen | KeyKind::TemplateOpen if !self.menu => 0.58,
+                KeyKind::ClipOpen | KeyKind::TemplateOpen | KeyKind::AiEmoji if !self.menu => 0.58,
                 _ => continue,
             };
             let r = kr.rect;
@@ -1427,6 +1429,7 @@ impl Keyboard {
                 KeyKind::UpdateOpen => icons::update(n, palette.text),
                 KeyKind::ClipOpen => icons::clipboard(n, palette.text),
                 KeyKind::TemplateOpen => icons::phrases(n, palette.text),
+                KeyKind::AiEmoji => icons::smile(n, palette.text),
                 KeyKind::FloatToggle => {
                     // Выбранная кнопка подсвечена цветом выделения, значок на ней белый.
                     let ink = if self.floating { COLOR_TEXT } else { palette.text };
@@ -1440,6 +1443,19 @@ impl Keyboard {
                 width: n,
                 height: n,
                 pixels,
+            });
+        }
+        // Линия поверх «З» на кнопке зачёркивания: стоит по центру буквы, а не там, куда её сносит шрифт.
+        if let Some(kr) = self.rects.iter().find(|kr| kr.key.kind == KeyKind::Format(8)) {
+            let text = 20.0 * self.sp;
+            let width = (text * 0.62).round().max(2.0);
+            let height = (text * 0.075).round().max(2.0);
+            out.push(PickerFrame {
+                left: (kr.rect.center_x() - width / 2.0).round(),
+                top: (kr.rect.center_y() - height / 2.0).round(),
+                width: width as usize,
+                height: height as usize,
+                pixels: icons::strike(width as usize, height as usize, palette.text),
             });
         }
         out
@@ -3697,11 +3713,17 @@ mod tests {
         k.set_extra_row(true);
         open_menu(&mut k);
         assert!(k.rects.iter().all(|r| !matches!(r.key.kind, KeyKind::ClipOpen | KeyKind::TemplateOpen)));
-        let ai = rect_of(&k, KeyKind::AiOpen);
+        // «AI» уже есть в ряду над буквами: в меню её нет, «📖» встаёт первой в нижнем ряду.
+        assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::AiOpen || r.rect.top < back_top(&k)));
         let words = rect_of(&k, KeyKind::WordsOpen);
         let back = rect_of(&k, KeyKind::MenuBack);
-        assert!(words.left > ai.right && (words.top - back.top).abs() < 3.0);
-        assert!((words.left - ai.right) < (ai.right - ai.left), "кнопки идут вплотную, без дыры");
+        let color = rect_of(&k, KeyKind::ColorOpen);
+        assert!((words.top - back.top).abs() < 3.0);
+        assert!((words.left - color.left).abs() < 1e-3, "«📖» в первой колонке, под «🎨»");
+    }
+
+    fn back_top(k: &Keyboard) -> f32 {
+        rect_of(k, KeyKind::MenuBack).top
     }
 
     #[test]
@@ -4514,7 +4536,7 @@ mod tests {
     }
 
     #[test]
-    fn clip_and_template_buttons_sit_in_the_ai_row_as_label_less_icons() {
+    fn smile_clip_and_template_buttons_sit_in_the_ai_row_as_label_less_icons() {
         let k = kb_row();
         let ai = rect_of(&k, KeyKind::AiOpen);
         let emoji = rect_of(&k, KeyKind::AiEmoji);
@@ -4528,12 +4550,12 @@ mod tests {
         for kr in k
             .rects
             .iter()
-            .filter(|r| matches!(r.key.kind, KeyKind::ClipOpen | KeyKind::TemplateOpen))
+            .filter(|r| matches!(r.key.kind, KeyKind::ClipOpen | KeyKind::TemplateOpen | KeyKind::AiEmoji))
         {
             assert!(kr.key.label.is_empty(), "значок рисует icons, подписи нет");
         }
-        // На буквенной раскладке значков всего два: буфер и фразы.
-        assert_eq!(k.frame().icons.len(), 2);
+        // На буквенной раскладке значков всего три: «:)», буфер и фразы.
+        assert_eq!(k.frame().icons.len(), 3);
     }
 
     #[test]
@@ -4601,10 +4623,12 @@ mod tests {
         assert!(k.rects.iter().all(|r| {
             !matches!(r.key.kind, KeyKind::ClipOpen | KeyKind::TemplateOpen)
         }));
-        let ai = rect_of(&k, KeyKind::AiOpen);
         let words = rect_of(&k, KeyKind::WordsOpen);
-        assert!(words.left > ai.right && (words.top - ai.top).abs() < 1e-3);
+        let back = rect_of(&k, KeyKind::MenuBack);
+        assert!((words.top - back.top).abs() < 3.0);
         assert!(words.right <= k.width);
+        // «AI» в меню не дублируется: она в ряду над буквами.
+        assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::AiOpen || r.rect.top < back.top));
 
         // Ряд ИИ-кнопок выключен: кнопки не пропадают, они остаются в меню.
         let mut k = kb();

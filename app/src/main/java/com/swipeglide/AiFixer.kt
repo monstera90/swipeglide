@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.6 (17.12)
+// Версия: 1.7 (17.12)
 
 import android.content.Context
 import android.os.Handler
@@ -18,6 +18,7 @@ object AiFixer {
 
     // Только в потоке worker (loaded читается и из главного).
     private var backend: TextFixBackend? = null
+    private var loadedPath: String? = null
     private var idle: ScheduledFuture<*>? = null
 
     @Volatile
@@ -59,8 +60,12 @@ object AiFixer {
             idle?.cancel(false)
             // Throwable: сюда же попадают нехватка памяти и отсутствие библиотеки для процессора.
             val result = runCatching {
-                val model = backend ?: LiteRtBackend(context, ModelStore.file(context).path).also {
+                val path = ModelStore.file(context).path
+                // Выбрали другую модель: прежнюю выгружаем, грузим новую.
+                if (backend != null && loadedPath != path) close()
+                val model = backend ?: LiteRtBackend(context, path).also {
                     backend = it
+                    loadedPath = path
                     loaded = true
                 }
                 job(model)
@@ -84,6 +89,7 @@ object AiFixer {
     private fun close() {
         runCatching { backend?.close() }
         backend = null
+        loadedPath = null
         loaded = false
     }
 

@@ -1,4 +1,4 @@
-// Версия: 2.1 (17.12)
+// Версия: 2.2 (17.12)
 //! Раскладки клавиатуры.
 
 /// Язык раскладки. Код (`code`) общий с Kotlin: 0 — русский, 1 — English.
@@ -186,7 +186,8 @@ pub fn extra_row() -> Vec<Key> {
         Key::new("AI", KeyKind::AiOpen, 1.0),
         Key::new("→", KeyKind::AiContinue, 1.0),
         Key::new("✓", KeyKind::AiFix, 1.0),
-        Key::new("🙂", KeyKind::AiEmoji, 1.0),
+        // Значок «:)» рисует `icons` в пикселях (жёлтый эмодзи выбивался из ряда).
+        Key::new("", KeyKind::AiEmoji, 1.0),
         // Значки этих двух кнопок рисует `icons` в пикселях (подписи нет).
         Key::new("", KeyKind::ClipOpen, 1.0),
         Key::new("", KeyKind::TemplateOpen, 1.0),

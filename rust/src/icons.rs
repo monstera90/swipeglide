@@ -1,4 +1,4 @@
-// Версия: 1.1 (17.12)
+// Версия: 1.2 (17.12)
 //! Значки кнопок меню настроек, нарисованные в пикселях (без шрифтов и картинок из ресурсов):
 //! шестерёнка «Настройки клавиатуры» в цветном «эмодзи»-стиле, как у палитры «🎨», и значок
 //! кнопки плавающего режима. Значок плавающего режима показывает, что выбрано: прикреплённая
@@ -213,8 +213,9 @@ pub fn update(size: usize, ink: u32) -> Vec<i32> {
     canvas.into_pixels()
 }
 
-/// Толщина линии простых контурных значков ряда ИИ-кнопок (половина, в долях размера).
-const LINE_HALF: f32 = 0.055;
+/// Толщина линии простых контурных значков ряда ИИ-кнопок (половина, в долях размера): тонкая,
+/// чтобы значки не тяжелели рядом с буквами подписей.
+const LINE_HALF: f32 = 0.036;
 
 /// Расстояние до контура (линии толщиной `2 * half`) скруглённого прямоугольника.
 fn outline(x: f32, y: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32, half: f32) -> f32 {
@@ -281,6 +282,54 @@ pub fn phrases(size: usize, ink: u32) -> Vec<i32> {
         |_, _| ink,
     );
     canvas.into_pixels()
+}
+
+/// Расстояние до дуги окружности (центр (`cx`, `cy`), радиус `r`), раскрытой вправо: углы от `-a` до `a`
+/// (радианы, от направления «вправо»). За концами дуги — расстояние до ближайшего конца.
+fn sd_arc(x: f32, y: f32, cx: f32, cy: f32, r: f32, a: f32) -> f32 {
+    let (dx, dy) = (x - cx, y - cy);
+    if dy.atan2(dx).abs() <= a {
+        (dx.hypot(dy) - r).abs()
+    } else {
+        let (ex, ey) = (cx + r * a.cos(), cy + r * a.sin());
+        (x - ex).hypot(y - ey).min((x - ex).hypot(y + ey - 2.0 * cy))
+    }
+}
+
+/// Кнопка «Смайлики»: нарисованные символы «:)» цветом `ink` — двоеточие из двух точек и скобка-дуга.
+pub fn smile(size: usize, ink: u32) -> Vec<i32> {
+    let s = size as f32;
+    let mut canvas = Canvas::new(size);
+    let half = LINE_HALF * s;
+    canvas.fill(
+        |x, y| {
+            let dot = |cx: f32, cy: f32| (x - cx * s).hypot(y - cy * s) - half * 1.25;
+            let colon = dot(0.27, 0.40).min(dot(0.27, 0.62));
+            let bracket = sd_arc(x, y, 0.50 * s, 0.51 * s, 0.25 * s, PI / 3.0) - half;
+            colon.min(bracket)
+        },
+        |_, _| ink,
+    );
+    canvas.into_pixels()
+}
+
+/// Перечёркивающая линия кнопки «З» (зачёркнутый): горизонтальная плашка `width`×`height` пикселей цветом `ink`
+/// со скруглёнными концами. Рисуется отдельно: комбинирующий знак зачёркивания в шрифтах уезжает от буквы.
+pub fn strike(width: usize, height: usize, ink: u32) -> Vec<i32> {
+    let mut pixels = vec![0i32; width * height];
+    let (w, h) = (width as f32, height as f32);
+    let r = h / 2.0;
+    for yi in 0..height {
+        for xi in 0..width {
+            let (x, y) = (xi as f32 + 0.5, yi as f32 + 0.5);
+            let c = coverage(sd_rrect(x, y, w / 2.0, h / 2.0, w / 2.0, h / 2.0, r));
+            if c > 0.0 {
+                let a = ((((ink >> 24) & 0xFF) as f32) * c).round() as u32;
+                pixels[yi * width + xi] = ((a << 24) | (ink & 0x00FF_FFFF)) as i32;
+            }
+        }
+    }
+    pixels
 }
 
 #[cfg(test)]
@@ -356,5 +405,28 @@ mod tests {
         }
         assert_ne!(clipboard(n, INK), phrases(n, INK));
         assert!(clipboard(0, INK).is_empty() && phrases(0, INK).is_empty());
+    }
+
+    #[test]
+    fn smile_icon_has_colon_dots_and_a_bracket_and_stays_inside() {
+        let n = 64;
+        let px = smile(n, INK);
+        assert_eq!(px.len(), n * n);
+        assert_eq!(alpha(px[0]), 0);
+        let at = |fx: f32, fy: f32| alpha(px[(fy * n as f32) as usize * n + (fx * n as f32) as usize]);
+        assert_eq!(at(0.27, 0.40), 255, "верхняя точка двоеточия");
+        assert_eq!(at(0.27, 0.62), 255, "нижняя точка двоеточия");
+        assert_eq!(at(0.75, 0.51), 255, "середина скобки");
+        assert_eq!(at(0.27, 0.51), 0, "между точками пусто");
+        assert!(smile(0, INK).is_empty());
+    }
+
+    #[test]
+    fn strike_bar_is_solid_in_the_middle_with_round_ends() {
+        let px = strike(20, 3, INK);
+        assert_eq!(px.len(), 60);
+        assert_eq!(alpha(px[3 / 2 * 20 + 10]), 255);
+        assert!(alpha(px[0]) < 255);
+        assert!(strike(0, 3, INK).is_empty());
     }
 }

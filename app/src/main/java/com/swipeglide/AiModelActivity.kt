@@ -1,13 +1,16 @@
 package com.swipeglide
-// Версия: 2.4 (17.12)
+// Версия: 2.5 (17.12)
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -27,7 +30,8 @@ class AiModelActivity : Activity() {
     private lateinit var column: LinearLayout
     private lateinit var status: TextView
     private lateinit var choose: Button
-    private lateinit var remove: Button
+    private lateinit var modelsBox: LinearLayout
+    private var shownModels = ""
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -46,7 +50,7 @@ class AiModelActivity : Activity() {
         }
         header("Нейросеть", 26f)
         note("Кнопки дополнительного ряда: «AI» — этот экран, «→» — продолжить предложение, «✓» — исправить " +
-            "ошибки в выделенном или последнем предложении, «🙂» — расставить смайлики, «↻» — переписать выделенное или весь текст в текущем " +
+            "ошибки в выделенном или последнем предложении, «:)» — расставить смайлики, «↻» — переписать выделенное или весь текст в текущем " +
             "стиле, «✍» — дописать задачу, крайняя справа — стиль. Всё считается на устройстве.")
         column.addView(CheckBox(this).apply {
             text = "Дополнительный ряд кнопок клавиатуры (без него AI-функции недоступны)"
@@ -56,17 +60,16 @@ class AiModelActivity : Activity() {
 
         button("Промпты функций →") { startActivity(Intent(this, PromptsActivity::class.java)) }
 
-        header("Модель")
+        header("Модели")
+        note("Можно добавить несколько моделей Gemma и переключаться между ними: работает отмеченная.")
         status = note("")
-        choose = button("Выбрать файл .litertlm") {
+        modelsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(modelsBox)
+        choose = button("Добавить модель (файл .litertlm)") {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*")
             runCatching { startActivityForResult(intent, REQUEST_MODEL) }
-        }
-        remove = button("Удалить модель из приложения") {
-            ModelStore.delete(this)
-            update()
         }
 
         header("Стиль")
@@ -105,7 +108,7 @@ class AiModelActivity : Activity() {
 
         header("Попробовать")
         column.addView(EditText(this).apply {
-            hint = "Напишите здесь и нажмите «→», «✓», «🙂», «↻» или «✍»"
+            hint = "Напишите здесь и нажмите «→», «✓», «:)», «↻» или «✍»"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             minLines = 3
@@ -171,20 +174,57 @@ class AiModelActivity : Activity() {
     }
 
     private fun update() {
-        val file = ModelStore.file(this)
-        val current = if (file.isFile) {
-            "Подключена: ${ModelStore.name(this)} (${file.length() / 1_000_000} МБ)"
-        } else {
-            "Не подключена. Скачайте, например, gemma-4-E2B-it.litertlm с huggingface.co/litert-community " +
-                "и выберите файл. После копирования оригинал можно удалить."
-        }
-        status.text = when {
+        val models = ModelStore.list(this)
+        val active = ModelStore.active(this)
+        val text = when {
             ModelStore.copying -> "Копирую модель: ${ModelStore.progress}%"
-            ModelStore.error != null -> "Ошибка: ${ModelStore.error}\n$current"
-            else -> current
+            ModelStore.error != null -> "Ошибка: ${ModelStore.error}"
+            models.isEmpty() ->
+                "Не подключена. Скачайте, например, gemma-4-E2B-it.litertlm с huggingface.co/litert-community " +
+                    "и добавьте файл. После копирования оригинал можно удалить."
+            else -> ""
         }
+        status.text = text
+        status.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
         choose.isEnabled = !ModelStore.copying
-        remove.isEnabled = !ModelStore.copying && file.isFile
+
+        // Список пересобираем, только когда он изменился: иначе нажатия сбивались бы раз в полсекунды.
+        val key = models.joinToString("|") { "${it.name}:${it.file.length()}" } + "#$active#${ModelStore.copying}"
+        if (key == shownModels) return
+        shownModels = key
+        modelsBox.removeAllViews()
+        for (model in models) {
+            modelsBox.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(RadioButton(this@AiModelActivity).apply {
+                    text = "${model.name}\n${model.megabytes} МБ"
+                    textSize = 15f
+                    isChecked = model.name == active
+                    isEnabled = !ModelStore.copying
+                    setOnClickListener {
+                        ModelStore.setActive(this@AiModelActivity, model.name)
+                        update()
+                    }
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(Button(this@AiModelActivity).apply {
+                    text = "Удалить"
+                    isEnabled = !ModelStore.copying
+                    setOnClickListener { confirmDelete(model.name) }
+                })
+            })
+        }
+    }
+
+    private fun confirmDelete(name: String) {
+        AlertDialog.Builder(this)
+            .setMessage("Удалить модель «$name» из приложения?")
+            .setPositiveButton("Удалить") { _, _ ->
+                ModelStore.delete(this, name)
+                update()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private companion object {

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.2 (17.12)
+// Версия: 1.3 (17.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -34,7 +34,7 @@ class PromptsActivity : Activity() {
         })
         column.addView(TextView(this).apply {
             text = "Изменения сохраняются сразу. Пустое поле означает промпт по умолчанию. " +
-                "К «→» добавляются промпты выбранных длины и стиля, к «↻» и «🙂» — промпт текущего стиля."
+                "К «→» добавляются промпты выбранных длины и стиля, к «↻» и «:)» — промпт текущего стиля."
             textSize = 14f
         })
         column.addView(Button(this).apply {
