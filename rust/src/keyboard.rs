@@ -1,4 +1,4 @@
-// Версия: 3.7 (17.12)
+// Версия: 3.8 (17.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -301,7 +301,7 @@ pub enum Effect {
     AiEmoji,
     /// Стиль переключили кнопкой ряда (код — как в Prefs.aiStyle): Android сохраняет выбор.
     AiStyle(i32),
-    /// Кнопка оформления (бит); 0 — ряд открыт или закрыт, изменилась высота окна.
+    /// Кнопка оформления (бит).
     Format(u8),
 }
 
@@ -388,6 +388,8 @@ struct KeyRect {
 
 pub struct Keyboard {
     format_open: bool,
+    /// Нажата не кнопка оформления: ряд закроется, когда все пальцы поднимутся.
+    format_close: bool,
     format: u8,
     density: f32,
     sp: f32,
@@ -518,6 +520,7 @@ impl Keyboard {
     pub fn new(density: f32, sp: f32) -> Keyboard {
         Keyboard {
             format_open: false,
+            format_close: false,
             format: 0,
             density,
             sp,
@@ -1049,6 +1052,7 @@ impl Keyboard {
         self.picker_drag = None;
         self.resizing = false;
         self.format_open = false;
+        self.format_close = false;
         self.format = 0;
         self.resize_drag = None;
         self.symbols = false;
@@ -1634,7 +1638,36 @@ impl Keyboard {
     }
 
     /// Одно касание одного пальца. `now` — время события в мс (uptime).
+    ///
+    /// Ряд оформления закрывается после любой другой кнопки (само оформление остаётся включённым).
+    /// Не в момент касания, а когда пальцы подняты: иначе клавиши сместились бы под свайпом.
+    /// Если от этого или от самой кнопки (цифры, меню) изменилась высота клавиатуры,
+    /// выставляется `relayout` — без него окно осталось бы прежним, с пустой полосой снизу.
     pub fn touch(
+        &mut self,
+        action: TouchAction,
+        id: i32,
+        x: f32,
+        y: f32,
+        now: i64,
+        fx: &mut Vec<Effect>,
+    ) -> Outcome {
+        let space = self.tail_space();
+        let mut out = self.touch_keys(action, id, x, y, now, fx);
+        let lifted = matches!(action, TouchAction::Up | TouchAction::Cancel);
+        if self.format_close && lifted && self.pressed.is_empty() && self.glide.is_none() {
+            self.format_close = false;
+            self.format_open = false;
+            self.rebuild_rects();
+            out.invalidate = true;
+        }
+        if (self.tail_space() - space).abs() > f32::EPSILON {
+            out.relayout = true;
+        }
+        out
+    }
+
+    fn touch_keys(
         &mut self,
         action: TouchAction,
         id: i32,
@@ -1703,6 +1736,10 @@ impl Keyboard {
                     self.pressed.push((id, idx));
                     fx.push(Effect::Haptic);
                     let kind = self.rects[idx].key.kind;
+                    if self.format_open && !matches!(kind, KeyKind::FormatOpen | KeyKind::Format(_))
+                    {
+                        self.format_close = true;
+                    }
                     if kind == KeyKind::Backspace {
                         self.backspace(fx);
                         self.repeat_pointer = Some(id);
@@ -2271,7 +2308,6 @@ impl Keyboard {
             KeyKind::FormatOpen => {
                 self.format_open = !self.format_open;
                 self.rebuild_rects();
-                fx.push(Effect::Format(0));
             }
             KeyKind::Format(bit) => {
                 self.typed.clear();
@@ -4627,5 +4663,31 @@ mod tests {
         assert!(!out.relayout);
         assert_eq!(k.height_px(), low);
         assert_eq!(stub_count(&k), 0);
+    }
+
+    fn tap_key(k: &mut Keyboard, kind: KeyKind) -> Outcome {
+        let hit = k.rects.iter().find(|kr| kr.key.kind == kind).unwrap().hit;
+        let (x, y) = (hit.center_x(), hit.center_y());
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 0, x, y, 0, &mut fx);
+        k.touch(TouchAction::Up, 0, x, y, 10, &mut fx)
+    }
+
+    #[test]
+    fn format_row_hides_after_any_other_key_and_the_window_shrinks() {
+        for kind in [KeyKind::Char, KeyKind::ToSymbols, KeyKind::Space] {
+            let mut k = kb();
+            k.set_extra_row(true);
+            let closed = k.height_px();
+            assert!(tap_key(&mut k, KeyKind::FormatOpen).relayout);
+            assert!(k.height_px() > closed);
+            assert!(!tap_key(&mut k, KeyKind::Format(1)).relayout);
+            assert!(k.format_open);
+            k.set_format(1);
+            assert!(tap_key(&mut k, kind).relayout);
+            assert!(!k.format_open);
+            assert_eq!(k.format, 1);
+            assert_eq!(k.height_px(), closed);
+        }
     }
 }

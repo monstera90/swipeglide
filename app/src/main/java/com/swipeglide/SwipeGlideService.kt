@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 4.4 (17.12)
+// Версия: 4.5 (17.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -28,7 +28,7 @@ import android.view.inputmethod.InputContentInfo
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
  * [wordBeforeCursor], [onUserWordsChanged],
  * [onFloatingChanged], [onFloatMoved], [openSettings], [openWords], [checkForUpdate], [onColorChanged], [onScaleChanged],
- * [onAiFix], [onAiContinue], [onAiRewrite], [onAiTask], [onAiEmoji], [onAiStyle], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
+ * [onAiFix], [onAiContinue], [onAiRewrite], [onAiTask], [onAiEmoji], [onAiStyle], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit], [onTemplateAdd] и [onFormat].
  *
  * Буфер обмена (кнопка «📋» в меню): сервис следит за системным буфером и запоминает последние 10 записей —
  * текст и картинки ([clipboard]); панель с карточками рисуют Rust и [ClipboardPanel].
@@ -39,6 +39,9 @@ import android.view.inputmethod.InputContentInfo
 class SwipeGlideService : InputMethodService() {
 
     private var keyboard: KeyboardView? = null
+
+    // Жирный, курсив, подчёркнутый, зачёркнутый: что включено и как это вставлять в поле.
+    private val textFormat = TextFormat()
 
     // Все всплывающие сообщения клавиатуры — плашка вверху экрана, которую рисуем сами (см. TopToast).
     private val topToast by lazy { TopToast(this) }
@@ -153,7 +156,15 @@ class SwipeGlideService : InputMethodService() {
         // Смена плавающего режима меняет окно клавиатуры, и приложение заново запускает ввод в том же
         // поле: открытое меню настроек при этом не закрываем, чтобы режим можно было откатить сразу.
         val afterModeSwitch = SystemClock.uptimeMillis() - floatSwitchedAt < MODE_SWITCH_GRACE_MS
-        if (restarting || afterModeSwitch) Native.restart(imeOptions) else Native.reset(imeOptions)
+        textFormat.packageName = info?.packageName.orEmpty()
+        if (restarting || afterModeSwitch) {
+            Native.restart(imeOptions)
+        } else {
+            // Новое поле: оформление выключено (как и подсветка кнопок после reset).
+            textFormat.mask = 0
+            Native.reset(imeOptions)
+        }
+        Native.setFormat(textFormat.mask)
         // Размер мог измениться, а хвостик изменения размера после сброса убран: высота окна другая.
         Native.setScale(Prefs.scale(this))
         keyboard?.onLayoutModeChanged()
@@ -255,25 +266,35 @@ class SwipeGlideService : InputMethodService() {
 
     // Вызывается из Rust.
     fun commit(text: String) {
-        currentInputConnection?.commitText(text, 1)
+        val connection = currentInputConnection ?: return
+        textFormat.commit(connection, text)
+    }
+
+    /** Кнопка оформления (вызывается из Rust): бит 1 — Ж, 2 — К, 4 — Ч, 8 — З. */
+    fun onFormat(bit: Int) {
+        val connection = currentInputConnection ?: return
+        textFormat.toggle(connection, bit)
+        Native.setFormat(textFormat.mask)
+        keyboard?.invalidate()
     }
 
     // Вызывается из Rust: ввод после свайп-слова. Пробел ставится, только если это слово
     // всё ещё перед курсором: после отправки сообщения или переноса курсора он не нужен.
     fun commitSpaced(after: String, text: String) {
         val connection = currentInputConnection ?: return
-        val before = connection.getTextBeforeCursor(after.length, 0)
-        val needSpace = before == null || before.toString() == after
-        connection.commitText(if (needSpace) " $text" else text, 1)
+        // Знаки подчёркивания (U+0332) при сравнении не учитываются.
+        val before = connection.getTextBeforeCursor(after.length * 2, 0)?.toString()?.replace("\u0332", "")
+        val needSpace = before == null || before.endsWith(after)
+        textFormat.commit(connection, if (needSpace) " $text" else text)
     }
 
     // Вызывается из Rust: свайп-слово после текста, набранного не свайпом. Пробел нужен, если
     // перед курсором буква, цифра или знак препинания.
     fun commitGlide(text: String) {
         val connection = currentInputConnection ?: return
-        val last = connection.getTextBeforeCursor(1, 0)?.lastOrNull()
+        val last = connection.getTextBeforeCursor(2, 0)?.lastOrNull { it != '\u0332' }
         val needSpace = last != null && (last.isLetterOrDigit() || last in ".,!?;:…)")
-        connection.commitText(if (needSpace) " $text" else text, 1)
+        textFormat.commit(connection, if (needSpace) " $text" else text)
     }
 
     // Вызывается из Rust: Backspace сразу после свайпа. Слово убирается целиком вместе с пробелом,
@@ -392,7 +413,7 @@ class SwipeGlideService : InputMethodService() {
     fun onClipPaste(n: Int) {
         val entry = clipboard.get(n) ?: return
         val text = entry.text
-        if (text != null) commit(text) else pasteImage(entry)
+        if (text != null) currentInputConnection?.commitText(text, 1) else pasteImage(entry)
     }
 
     /** Долгое нажатие на карточку: убираем запись №n. */
@@ -410,7 +431,7 @@ class SwipeGlideService : InputMethodService() {
     /** Карточку шаблона нажали (Rust уже закрыл панель): вставляем шаблон №n. */
     fun onTemplatePaste(n: Int) {
         val text = templates.get(n) ?: return
-        commit(text)
+        currentInputConnection?.commitText(text, 1)
     }
 
     /** Долгое нажатие на карточку шаблона: открываем редактор шаблона №n (правка или удаление). */
