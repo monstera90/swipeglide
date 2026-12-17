@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.9 (17.12)
+// Версия: 4.0 (17.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -457,6 +457,12 @@ class SwipeGlideService : InputMethodService() {
         super.onFinishInput()
     }
 
+    /** Кнопка «AI» в меню клавиатуры: экран нейросети. */
+    fun openAi() {
+        val intent = Intent(this, AiModelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }
+    }
+
     /** Долгое нажатие на точку (вызывается из Rust): исправить выделение или последнее предложение. */
     fun onAiFix() {
         if (!aiReady()) return
@@ -481,7 +487,7 @@ class SwipeGlideService : InputMethodService() {
                 return@fix
             }
             if (fixed == core) {
-                showToast("Ошибок не найдено.", long = false)
+                showToast("Менять нечего.", long = false)
                 return@fix
             }
             val lead = original.takeWhile { it.isWhitespace() }
@@ -539,8 +545,7 @@ class SwipeGlideService : InputMethodService() {
         }
         if (!ModelStore.file(this).isFile) {
             showToast("Модель не подключена. Выберите файл .litertlm.")
-            val intent = Intent(this, AiModelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { startActivity(intent) }
+            openAi()
             return false
         }
         return true

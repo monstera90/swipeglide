@@ -1,4 +1,4 @@
-// Версия: 2.9 (17.12)
+// Версия: 3.0 (17.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -141,6 +141,9 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                 .map(|_| ()),
             Effect::OpenSettings => env
                 .call_method(service, "openSettings", "()V", &[])
+                .map(|_| ()),
+            Effect::OpenAi => env
+                .call_method(service, "openAi", "()V", &[])
                 .map(|_| ()),
             Effect::OpenWords => env
                 .call_method(service, "openWords", "()V", &[])

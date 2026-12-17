@@ -1,4 +1,4 @@
-// Версия: 3.2 (17.12)
+// Версия: 3.3 (17.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -263,6 +263,8 @@ pub enum Effect {
     CheckUpdate,
     /// Кнопка «📖» в меню: открыть экран со списком слов личного словаря.
     OpenWords,
+    /// Кнопка «AI» в меню: открыть экран нейросети (модель, стиль, настройки).
+    OpenAi,
     /// Цвет выбран на палитре в меню (ARGB, 0 — стандартный): Android сохраняет выбор.
     ColorChanged(u32),
     /// Высоту клавиатуры изменили хвостиком (тысячные доли, 1000 — стандартная): Android сохраняет выбор.
@@ -1065,6 +1067,12 @@ impl Keyboard {
             out.push(self.menu_square(0, "", KeyKind::FloatToggle));
             out.push(self.menu_square(1, "⚙", KeyKind::SettingsOpen));
             out.push(self.menu_square(2, "🎨", KeyKind::ColorOpen));
+            // Нейросеть: в верхнем ряду второй колонкой (нижний ряд уже занят).
+            {
+                let (ox, _, _) = self.board();
+                let side = self.row_height() - self.gap();
+                out.push(self.menu_square_at(0, "AI", KeyKind::AiOpen, ox + side + 24.0 * self.density));
+            }
             // Размер клавиатуры: в нижнем ряду правее «←». В плавающем режиме кнопки нет:
             // там размер меняют в обычном режиме (он действует и на панель).
             if !self.floating {
@@ -1405,6 +1413,7 @@ impl Keyboard {
                         | KeyKind::ClipItem(_)
                         | KeyKind::TemplateOpen
                         | KeyKind::WordsOpen
+                        | KeyKind::AiOpen
                         | KeyKind::TemplateItem(_)
                 ) {
                     palette.key
@@ -2099,6 +2108,9 @@ impl Keyboard {
             KeyKind::UpdateOpen => {
                 fx.push(Effect::CheckUpdate);
             }
+            KeyKind::AiOpen => {
+                fx.push(Effect::OpenAi);
+            }
             KeyKind::WordsOpen => {
                 fx.push(Effect::OpenWords);
             }
@@ -2577,6 +2589,13 @@ mod tests {
         k.touch(TouchAction::Up, 1, x, y, LONG_PRESS_MS + 20, &mut fx);
         assert!(fx.contains(&Effect::AiContinue));
         assert!(!fx.contains(&commit(",")));
+    }
+
+    #[test]
+    fn menu_has_ai_button() {
+        let mut k = kb();
+        open_menu(&mut k);
+        assert!(tap_kind(&mut k, KeyKind::AiOpen).contains(&Effect::OpenAi));
     }
 
     #[test]

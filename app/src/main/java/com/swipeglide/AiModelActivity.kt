@@ -1,21 +1,30 @@
 package com.swipeglide
-// Версия: 1.1 (17.12)
+// Версия: 2.0 (17.12)
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** Экран «Нейросеть»: выбрать скачанный файл модели, удалить его, включить GPU. */
+/**
+ * Полноэкранная вкладка «Нейросеть»: модель, стиль, продолжение, производительность и поле для пробы.
+ * Всё сохраняется сразу, кнопки «Сохранить» нет.
+ */
 class AiModelActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
+    private lateinit var column: LinearLayout
     private lateinit var status: TextView
     private lateinit var choose: Button
     private lateinit var remove: Button
@@ -27,40 +36,56 @@ class AiModelActivity : Activity() {
         }
     }
 
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val column = LinearLayout(this).apply {
+        column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
+            setPadding(dp(20), dp(8), dp(20), dp(32))
         }
-        column.addView(TextView(this).apply {
-            textSize = 16f
-            text = "Скачайте модель в формате .litertlm (например, gemma-4-E2B-it с huggingface.co/litert-community) " +
-                "и выберите файл. Он скопируется в приложение, после этого скачанный оригинал можно удалить.\n\n" +
-                "Удерживайте точку: исправится выделенный текст или последнее предложение. " +
-                "Удерживайте запятую: нейросеть допишет текст. Всё считается на устройстве."
-        })
-        status = TextView(this).apply { setPadding(0, pad, 0, pad) }
-        column.addView(status)
-        choose = Button(this).apply {
-            text = "Выбрать файл модели"
-            setOnClickListener {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("*/*")
-                runCatching { startActivityForResult(intent, REQUEST_MODEL) }
-            }
+        header("Нейросеть", 26f)
+        note("Удерживайте точку — исправить выделенное или последнее предложение. " +
+            "Удерживайте запятую — дописать. Всё считается на устройстве.")
+
+        header("Модель")
+        status = note("")
+        choose = button("Выбрать файл .litertlm") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+            runCatching { startActivityForResult(intent, REQUEST_MODEL) }
         }
-        column.addView(choose)
-        remove = Button(this).apply {
-            text = "Удалить модель из приложения"
-            setOnClickListener {
-                ModelStore.delete(this@AiModelActivity)
-                update()
-            }
+        remove = button("Удалить модель из приложения") {
+            ModelStore.delete(this)
+            update()
         }
-        column.addView(remove)
+
+        header("Стиль")
+        note("Действует и на исправление, и на продолжение.")
+        options(AiStyles.styles, Prefs.aiStyle(this)) { Prefs.setAiStyle(this, it) }
+
+        header("Длина продолжения")
+        options(AiStyles.lengths, Prefs.aiLength(this)) { Prefs.setAiLength(this, it) }
+
+        header("Характер продолжения")
+        options(
+            listOf(
+                AiStyles.Option("Предсказуемо", "Самые ожидаемые слова."),
+                AiStyles.Option("Обычно", "Подходит большинству."),
+                AiStyles.Option("Смелее", "Разнообразнее, но чаще мимо."),
+            ),
+            Prefs.aiCreativity(this),
+        ) { Prefs.setAiCreativity(this, it) }
+
+        header("Держать модель в памяти")
+        note("Дольше — быстрее повторные запросы, но память занята.")
+        val minutes = listOf(1, 5, 15)
+        options(
+            minutes.map { AiStyles.Option("$it мин", "") },
+            minutes.indexOf(Prefs.aiIdleMinutes(this)).coerceAtLeast(0),
+        ) { Prefs.setAiIdleMinutes(this, minutes[it]) }
+
         column.addView(CheckBox(this).apply {
             text = "Считать на GPU (быстрее, но работает не на всех устройствах)"
             isChecked = Prefs.aiGpu(this@AiModelActivity)
@@ -69,10 +94,56 @@ class AiModelActivity : Activity() {
                 AiFixer.unload()
             }
         })
+
+        header("Попробовать")
+        column.addView(EditText(this).apply {
+            hint = "Напишите здесь и удержите точку или запятую"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            minLines = 3
+        })
+
         setContentView(ScrollView(this).apply {
             fitsSystemWindows = true
             addView(column)
         })
+    }
+
+    private fun header(title: String, size: Float = 18f) {
+        column.addView(TextView(this).apply {
+            text = title
+            textSize = size
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(20), 0, dp(4))
+        })
+    }
+
+    private fun note(value: String): TextView = TextView(this).apply {
+        text = value
+        textSize = 14f
+        setPadding(0, 0, 0, dp(6))
+        column.addView(this)
+    }
+
+    private fun button(title: String, onClick: () -> Unit): Button = Button(this).apply {
+        text = title
+        setOnClickListener { onClick() }
+        column.addView(this)
+    }
+
+    private fun options(list: List<AiStyles.Option>, selected: Int, onPick: (Int) -> Unit) {
+        val group = RadioGroup(this)
+        list.forEachIndexed { index, option ->
+            group.addView(RadioButton(this).apply {
+                id = android.view.View.generateViewId()
+                text = if (option.note.isEmpty()) option.title else "${option.title}\n${option.note}"
+                textSize = 15f
+                setPadding(dp(8), dp(8), 0, dp(8))
+                setOnClickListener { onPick(index) }
+            })
+        }
+        (group.getChildAt(selected.coerceIn(0, list.lastIndex)) as RadioButton).let { group.check(it.id) }
+        column.addView(group)
     }
 
     override fun onResume() {
@@ -96,7 +167,8 @@ class AiModelActivity : Activity() {
         val current = if (file.isFile) {
             "Подключена: ${ModelStore.name(this)} (${file.length() / 1_000_000} МБ)"
         } else {
-            "Модель не подключена."
+            "Не подключена. Скачайте, например, gemma-4-E2B-it.litertlm с huggingface.co/litert-community " +
+                "и выберите файл. После копирования оригинал можно удалить."
         }
         status.text = when {
             ModelStore.copying -> "Копирую модель: ${ModelStore.progress}%"

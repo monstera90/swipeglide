@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.1 (17.12)
+// Версия: 1.2 (17.12)
 
 import android.content.Context
 import android.os.Handler
@@ -9,12 +9,10 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * Ленивая загрузка модели и выгрузка после минуты простоя. Вся работа с моделью идёт в одном
+ * Ленивая загрузка модели и выгрузка после простоя (время задаётся в настройках). Вся работа с моделью идёт в одном
  * фоновом потоке; [fix], [unload] и [busy] используются только из главного.
  */
 object AiFixer {
-    private const val IDLE_SECONDS = 60L
-
     private val worker = Executors.newSingleThreadScheduledExecutor()
     private val main = Handler(Looper.getMainLooper())
 
@@ -30,11 +28,11 @@ object AiFixer {
         private set
 
     fun fix(context: Context, text: String, done: (Result<String>) -> Unit) =
-        run(context, { clean(it.fix(text), text) }, done)
+        run(context, { clean(it.fix(text), text, Prefs.aiStyle(context) != 0) }, done)
 
     /** Продолжение для [text]: только добавляемая часть, с нужным пробелом в начале. */
     fun continueText(context: Context, text: String, done: (Result<String>) -> Unit) =
-        run(context, { Continuation.join(text, it.continueText(text.trim())) }, done)
+        run(context, { Continuation.join(text, it.continueText(text.trim()), Prefs.aiLength(context)) }, done)
 
     private fun run(context: Context, job: (TextFixBackend) -> String, done: (Result<String>) -> Unit) {
         busy = true
@@ -48,7 +46,7 @@ object AiFixer {
                 }
                 job(model)
             }
-            idle = worker.schedule({ close() }, IDLE_SECONDS, TimeUnit.SECONDS)
+            idle = worker.schedule({ close() }, Prefs.aiIdleMinutes(context).toLong(), TimeUnit.MINUTES)
             main.post {
                 busy = false
                 done(result)
@@ -71,7 +69,7 @@ object AiFixer {
     }
 
     // Убираем кавычки вокруг ответа и отбрасываем пустой или явно «разговорчивый» ответ.
-    private fun clean(answer: String, source: String): String {
+    private fun clean(answer: String, source: String, styled: Boolean): String {
         var out = answer.trim()
         for ((open, shut) in listOf('"' to '"', '«' to '»', '“' to '”')) {
             if (out.length > 1 && out.first() == open && out.last() == shut && source.first() != open) {
@@ -79,7 +77,9 @@ object AiFixer {
             }
         }
         check(out.isNotEmpty()) { "модель вернула пустой ответ" }
-        check(out.length <= source.length * 3 / 2 + 40) { "модель ответила не по делу, текст не изменён" }
+        // Стиль может немного удлинить текст.
+        val limit = if (styled) source.length * 2 + 60 else source.length * 3 / 2 + 40
+        check(out.length <= limit) { "модель ответила не по делу, текст не изменён" }
         return out
     }
 }

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.8 (17.12)
+// Версия: 1.9 (17.12)
 
 import android.content.ComponentName
 import android.content.Context
@@ -74,6 +74,29 @@ object Prefs {
 
     fun setAiGpu(context: Context, enabled: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("ai_gpu", enabled).apply()
+    }
+
+    /** Стиль нейросети: 0 — только ошибки, 1 — разговорный, 2 — деловой, 3 — литературный. */
+    fun aiStyle(context: Context): Int = aiInt(context, "ai_style", 0)
+    fun setAiStyle(context: Context, value: Int) = setAiInt(context, "ai_style", value)
+
+    /** Длина продолжения: 0 — закончить фразу, 1 — и ещё предложение, 2 — абзац. */
+    fun aiLength(context: Context): Int = aiInt(context, "ai_length", 1)
+    fun setAiLength(context: Context, value: Int) = setAiInt(context, "ai_length", value)
+
+    /** Характер продолжения: 0 — предсказуемо, 1 — обычно, 2 — смелее. */
+    fun aiCreativity(context: Context): Int = aiInt(context, "ai_creativity", 1)
+    fun setAiCreativity(context: Context, value: Int) = setAiInt(context, "ai_creativity", value)
+
+    /** Сколько минут простоя модель остаётся в памяти. */
+    fun aiIdleMinutes(context: Context): Int = aiInt(context, "ai_idle", 1)
+    fun setAiIdleMinutes(context: Context, value: Int) = setAiInt(context, "ai_idle", value)
+
+    private fun aiInt(context: Context, key: String, default: Int): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(key, default)
+
+    private fun setAiInt(context: Context, key: String, value: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(key, value).apply()
     }
 
     /** Компонент-ярлык: activity-alias с LAUNCHER в AndroidManifest.xml. */
