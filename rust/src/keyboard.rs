@@ -20,9 +20,11 @@
 //! следующие нажатия и удержание удаляют по одному символу.
 //!
 //! Меню настроек: на раскладке знаков слева в третьем ряду стоит кнопка «⚙». Она открывает
-//! дополнительное меню (`menu`) с квадратной кнопкой, которая включает и выключает плавающий
-//! режим (`floating`; выбор уходит наружу эффектом `Effect::FloatingChanged`). Под ней такие же
-//! квадратные кнопки: «⚙» открывает экран настроек приложения (`Effect::OpenSettings`), «🎨» —
+//! дополнительное меню (`menu`). Кнопки меню стоят в двух нижних рядах (где достаёт большой палец)
+//! сеткой из пяти колонок правее «←». Нижний ряд — повседневные инструменты: «AI», буфер обмена,
+//! шаблоны, слова. Ряд над ним — настройка: «🎨», кнопка плавающего режима (включает и выключает
+//! `floating`; выбор уходит наружу эффектом `Effect::FloatingChanged`), «↕», «⚙» (экран настроек
+//! приложения, `Effect::OpenSettings`) и загрузка (проверка обновлений). «🎨» открывает
 //! палитру выбора цвета прямо на клавиатуре (`palette`, `picker`): бегунок яркости и круг занимают
 //! три верхних ряда, цвет меняется под пальцем сразу, а при отпускании уходит наружу эффектом
 //! `Effect::ColorChanged`. Слева от палитры стоят две кнопки одного размера: «↺» (без подписи)
@@ -33,10 +35,10 @@
 //! пикселях (`Frame::icons`). Кнопка плавающего режима — переключатель: выбрана (подсвечена, панель
 //! на значке приподнята) — клавиатура плавающая, не выбрана — прикреплена. Смена режима не закрывает
 //! меню: даже если приложение после неё заново запустит ввод, `restart` оставляет меню открытым.
-//! В нижнем ряду правее «←» (и «↕») стоит кнопка со значком загрузки: она проверяет обновления
-//! приложения (`Effect::CheckUpdate`); на экране настроек такой кнопки больше нет.
+//! Кнопка со значком загрузки проверяет обновления приложения (`Effect::CheckUpdate`); на экране
+//! настроек такой кнопки больше нет.
 //!
-//! Буфер обмена: в нижнем ряду меню правее кнопки обновления стоит кнопка «📋». Она открывает панель
+//! Буфер обмена: в нижнем ряду меню правее кнопки «AI» стоит кнопка «📋». Она открывает панель
 //! буфера (`clip`) на месте кнопок меню: записи (до `CLIP_MAX`, самая новая первой) лежат карточками в
 //! две колонки по пять, номер записи — в `KeyKind::ClipItem`. Сами записи (текст и картинки) хранит
 //! Kotlin, он же рисует их содержимое поверх карточек; Rust знает только их число (`set_clip_count`)
@@ -66,7 +68,7 @@
 //! свободного места (`float_fx`, `float_fy`: 0…1000 — слева направо, сверху вниз) и после
 //! перетаскивания уходит наружу эффектом `Effect::FloatMoved`.
 //!
-//! Высота клавиатуры: в меню (не в плавающем режиме) есть квадратная кнопка «↕». Она закрывает меню
+//! Высота клавиатуры: в меню (не в плавающем режиме) есть кнопка «↕». Она закрывает меню
 //! и включает режим изменения размера (`resizing`): над клавиатурой появляется «хвостик» (`tail_rect`,
 //! `Frame::tail`) — вкладка с ручкой, за которую клавиатуру тянут вверх (выше) или вниз (ниже). Высота
 //! рядов умножается на `scale` (`SCALE_MIN`…`SCALE_MAX`, а вверх ещё и не больше половины экрана);
@@ -107,6 +109,11 @@ pub const FLOAT_MAX_WIDTH_DP: f32 = 480.0;
 pub const FLOAT_WIDTH_FRACTION: f32 = 0.9;
 /// Ширина кнопок «←» и «↺» в меню — десятые доли ширины клавиатуры (как у «ABC» / «?123»).
 const MENU_BUTTON_UNITS: f32 = 1.5;
+/// Колонок в сетке кнопок меню (правее колонки «←»). Кнопки одного ряда стоят в одних и тех же
+/// колонках, поэтому положение каждой кнопки не прыгает от режима к режиму.
+const MENU_COLUMNS: usize = 5;
+/// Кнопка меню не шире этого числа её высот (на планшетах и в ландшафте ячейка бывает очень широкой).
+const MENU_TILE_MAX_ASPECT: f32 = 2.0;
 /// Сколько последних записей помнит буфер обмена.
 pub const CLIP_MAX: usize = 10;
 /// Карточек буфера в одной колонке (колонок две: 5 + 5 = `CLIP_MAX`).
@@ -1086,8 +1093,8 @@ impl Keyboard {
         self.rects = out;
     }
 
-    /// Клавиши дополнительного меню: три квадратные кнопки друг под другом (плавающий режим,
-    /// настройки приложения, палитра) и «←» в нижнем ряду на месте кнопки «ABC». Когда открыта
+    /// Клавиши дополнительного меню: два нижних ряда кнопок сеткой (`menu_tile`) и «←» в нижнем
+    /// ряду на месте кнопки «ABC». Когда открыта
     /// палитра, остаются только «↺» (стандартный цвет) и «←» — две кнопки в левой колонке, одна
     /// над другой; всё остальное место отдано палитре.
     fn menu_rects(&self) -> Vec<KeyRect> {
@@ -1115,51 +1122,31 @@ impl Keyboard {
             let above = self.row_count().saturating_sub(2);
             out.push(self.row_key(above, "↺", KeyKind::ColorReset, 0.0, MENU_BUTTON_UNITS));
         } else {
-            out.push(self.menu_square(0, "", KeyKind::FloatToggle));
-            out.push(self.menu_square(1, "⚙", KeyKind::SettingsOpen));
-            out.push(self.menu_square(2, "🎨", KeyKind::ColorOpen));
-            // Нейросеть: в верхнем ряду второй колонкой (нижний ряд уже занят).
-            {
-                let (ox, _, _) = self.board();
-                let side = self.row_height() - self.gap();
-                out.push(self.menu_square_at(0, "AI", KeyKind::AiOpen, ox + side + 24.0 * self.density));
+            // Два ряда у нижнего края, где достаёт большой палец. Нижний ряд — то, чем пользуются
+            // каждый день: нейросеть, буфер обмена, шаблоны, слова (когда включён ряд ИИ-кнопок,
+            // буфер и шаблоны живут в нём и здесь не нужны). Ряд над ним — настройка: цвет,
+            // режим, размер, настройки приложения, обновление. Колонки второго ряда не зависят
+            // от режима: в плавающем режиме кнопки «↕» нет, и её колонка остаётся пустой.
+            let bottom = self.row_count().saturating_sub(1);
+            let above = self.row_count().saturating_sub(2);
+            let mut tools: Vec<(&str, KeyKind)> = vec![("AI", KeyKind::AiOpen)];
+            if !self.extra_row {
+                tools.push(("📋", KeyKind::ClipOpen));
+                tools.push(("📝", KeyKind::TemplateOpen));
             }
-            // Размер клавиатуры: в нижнем ряду правее «←». В плавающем режиме кнопки нет:
-            // там размер меняют в обычном режиме (он действует и на панель).
+            tools.push(("📖", KeyKind::WordsOpen));
+            for (col, (label, kind)) in tools.into_iter().enumerate() {
+                out.push(self.menu_tile(bottom, col, label, kind));
+            }
+            out.push(self.menu_tile(above, 0, "🎨", KeyKind::ColorOpen));
+            out.push(self.menu_tile(above, 1, "", KeyKind::FloatToggle));
+            // Размер клавиатуры. В плавающем режиме кнопки нет: размер меняют в обычном режиме
+            // (он действует и на панель).
             if !self.floating {
-                let (ox, _, kw) = self.board();
-                let left = ox + kw / 10.0 * MENU_BUTTON_UNITS + 12.0 * self.density;
-                let row = self.row_count().saturating_sub(1);
-                out.push(self.menu_square_at(row, "↕", KeyKind::ResizeOpen, left));
+                out.push(self.menu_tile(above, 2, "↕", KeyKind::ResizeOpen));
             }
-            // Проверка обновлений: в нижнем ряду следующей по порядку квадратной кнопкой
-            // (в плавающем режиме «↕» нет, и она встаёт сразу правее «←»).
-            {
-                let (ox, _, kw) = self.board();
-                let side = self.row_height() - self.gap();
-                let first = ox + kw / 10.0 * MENU_BUTTON_UNITS + 12.0 * self.density;
-                // Кнопки в ряду после «↕» («↕» нет в плавающем режиме): обновление, буфер обмена,
-                // шаблоны и слова. Когда включён ряд ИИ-кнопок, буфер и шаблоны живут в нём.
-                let mut tail: Vec<(&str, KeyKind)> = vec![("", KeyKind::UpdateOpen)];
-                if !self.extra_row {
-                    tail.push(("📋", KeyKind::ClipOpen));
-                    tail.push(("📝", KeyKind::TemplateOpen));
-                }
-                tail.push(("📖", KeyKind::WordsOpen));
-                // На узком экране шаг сжимается, чтобы последняя кнопка не вылезла за край.
-                let count = (tail.len() + usize::from(!self.floating)) as f32;
-                let step = (side + 12.0 * self.density)
-                    .min((ox + kw - first - side) / (count - 1.0))
-                    .max(side);
-                let mut left = first;
-                if !self.floating {
-                    left += step;
-                }
-                let row = self.row_count().saturating_sub(1);
-                for (i, (label, kind)) in tail.into_iter().enumerate() {
-                    out.push(self.menu_square_at(row, label, kind, left + step * i as f32));
-                }
-            }
+            out.push(self.menu_tile(above, 3, "⚙", KeyKind::SettingsOpen));
+            out.push(self.menu_tile(above, 4, "", KeyKind::UpdateOpen));
         }
         // Нижний ряд: «←» той же ширины, что «ABC» / «?123» (вес 1.5 из 10).
         out.push(self.bottom_key("←", KeyKind::MenuBack, 0.0, MENU_BUTTON_UNITS));
@@ -1245,32 +1232,33 @@ impl Keyboard {
         out
     }
 
-    /// Квадратная кнопка меню в ряду `row`: сторона равна высоте ряда без зазора.
-    fn menu_square(&self, row: usize, label: &str, kind: KeyKind) -> KeyRect {
-        let (ox, _, _) = self.board();
-        self.menu_square_at(row, label, kind, ox + 12.0 * self.density)
-    }
-
-    /// Квадратная кнопка меню в ряду `row` с левым краем `left`.
-    fn menu_square_at(&self, row: usize, label: &str, kind: KeyKind, left: f32) -> KeyRect {
-        let (_, oy, _) = self.board();
+    /// Кнопка меню в ряду `row`, колонка `col` сетки из `MENU_COLUMNS` колонок правее «←».
+    /// Высота — высота ряда без зазора, ширина — ячейка без зазоров по бокам (но не больше
+    /// `MENU_TILE_MAX_ASPECT` высот), по центру ячейки. Область касания — вся ячейка.
+    fn menu_tile(&self, row: usize, col: usize, label: &str, kind: KeyKind) -> KeyRect {
+        let (ox, oy, kw) = self.board();
         let rh = self.row_height();
         let gap = self.gap();
-        let side = rh - gap;
-        let top = oy + self.v_pad() + row as f32 * rh + (rh - side) / 2.0;
+        let x0 = ox + kw / 10.0 * MENU_BUTTON_UNITS;
+        let cell_w = (ox + kw - x0) / MENU_COLUMNS as f32;
+        let cell_left = x0 + cell_w * col as f32;
+        let height = rh - gap;
+        let width = (cell_w - gap * 2.0).min(height * MENU_TILE_MAX_ASPECT).max(0.0);
+        let left = cell_left + (cell_w - width) / 2.0;
+        let row_top = oy + self.v_pad() + row as f32 * rh;
         KeyRect {
             key: Key::new(label, kind, 1.0),
             hit: Rect {
-                left: left - gap / 2.0,
-                top: top - gap / 2.0,
-                right: left + side + gap / 2.0,
-                bottom: top + side + gap / 2.0,
+                left: cell_left,
+                top: row_top,
+                right: cell_left + cell_w,
+                bottom: row_top + rh,
             },
             rect: Rect {
                 left,
-                top,
-                right: left + side,
-                bottom: top + side,
+                top: row_top + gap / 2.0,
+                right: left + width,
+                bottom: row_top + gap / 2.0 + height,
             },
         }
     }
@@ -1343,7 +1331,7 @@ impl Keyboard {
             let frac = match kr.key.kind {
                 KeyKind::FloatToggle | KeyKind::SettingsOpen | KeyKind::UpdateOpen => 0.86,
                 KeyKind::Settings => 0.62,
-                // В ряду ИИ-кнопок значок помельче: кнопка там уже, чем квадрат меню. В меню те же
+                // В ряду ИИ-кнопок значок помельче: кнопка там уже, чем кнопка меню. В меню те же
                 // кнопки подписаны эмодзи и значка не имеют.
                 KeyKind::ClipOpen | KeyKind::TemplateOpen if !self.menu => 0.58,
                 _ => continue,
@@ -3203,7 +3191,7 @@ mod tests {
     // ------------------------------------------------ меню настроек и плавающий режим
 
     fn tap_toggle(k: &mut Keyboard) -> Vec<Effect> {
-        // У квадратной кнопки нет подписи в раскладке: ищем её по виду клавиши.
+        // У кнопки нет подписи в раскладке: ищем её по виду клавиши.
         let (x, y) = {
             let kr = k
                 .rects
@@ -3265,18 +3253,14 @@ mod tests {
     }
 
     #[test]
-    fn float_toggle_is_a_small_square_with_state_icon() {
+    fn float_toggle_is_a_menu_button_with_state_icon() {
         let mut k = kb();
         tap(&mut k, "?123");
         tap(&mut k, "⚙");
-        let r = k
-            .rects
-            .iter()
-            .find(|r| r.key.kind == KeyKind::FloatToggle)
-            .unwrap()
-            .rect;
-        assert!((r.right - r.left - (r.bottom - r.top)).abs() < 1e-3);
-        assert!(r.right - r.left < k.row_height());
+        let docked_rect = rect_of(&k, KeyKind::FloatToggle);
+        // Кнопка меню: ниже ряда и не уже своей высоты.
+        assert!(docked_rect.bottom - docked_rect.top < k.row_height());
+        assert!(docked_rect.right - docked_rect.left >= docked_rect.bottom - docked_rect.top);
 
         // Ни текста рядом, ни «Вкл» / «Выкл»: состояние видно по цвету кнопки и по значку.
         let labels: Vec<String> = k.frame().keys.iter().map(|d| d.label.clone()).collect();
@@ -3294,15 +3278,16 @@ mod tests {
 
         tap_toggle(&mut k);
         let floating = k.frame();
+        let floating_rect = rect_of(&k, KeyKind::FloatToggle);
         let idx = k
             .rects
             .iter()
             .position(|r| r.key.kind == KeyKind::FloatToggle)
             .unwrap();
         assert_eq!(floating.keys[idx].color, COLOR_KEY_ACCENT, "выбрана — подсвечена");
-        // Значок другой: панель на нём приподнята.
-        let icon_of = |f: &Frame| {
-            let r = rect_of(&k, KeyKind::FloatToggle);
+        // Значок другой: панель на нём приподнята. Кнопка при смене режима переезжает вместе с
+        // панелью, поэтому значок ищем у её места в своём кадре.
+        let icon_of = |f: &Frame, r: Rect| {
             let c = (r.center_x(), r.center_y());
             f.icons
                 .iter()
@@ -3313,7 +3298,7 @@ mod tests {
                 .map(|i| i.pixels.clone())
                 .expect("значок кнопки плавающего режима")
         };
-        assert_ne!(icon_of(&docked), icon_of(&floating));
+        assert_ne!(icon_of(&docked, docked_rect), icon_of(&floating, floating_rect));
     }
 
     fn tap_kind(k: &mut Keyboard, kind: KeyKind) -> Vec<Effect> {
@@ -3349,12 +3334,12 @@ mod tests {
         let settings = rect_of(&k, KeyKind::SettingsOpen);
         let color = rect_of(&k, KeyKind::ColorOpen);
         for r in [settings, color] {
-            // Тот же размер и тот же левый край, ряды идут сверху вниз.
+            // Тот же размер и тот же ряд; слева направо: цвет, режим, настройки.
             assert!((r.right - r.left - (toggle.right - toggle.left)).abs() < 1e-3);
             assert!((r.bottom - r.top - (toggle.bottom - toggle.top)).abs() < 1e-3);
-            assert!((r.left - toggle.left).abs() < 1e-3);
+            assert!((r.top - toggle.top).abs() < 1e-3);
         }
-        assert!(settings.top > toggle.bottom && color.top > settings.bottom);
+        assert!(color.right < toggle.left && toggle.right < settings.left);
 
         // Подписей рядом с кнопками нет: клавиши кадра — это только сами кнопки.
         let f = k.frame();
@@ -3422,16 +3407,18 @@ mod tests {
     }
 
     #[test]
-    fn update_button_is_a_square_icon_in_the_bottom_row_and_asks_for_a_check() {
+    fn update_button_is_an_icon_at_the_end_of_the_settings_row_and_asks_for_a_check() {
         let mut k = kb();
         open_menu(&mut k);
         let toggle = rect_of(&k, KeyKind::FloatToggle);
         let back = rect_of(&k, KeyKind::MenuBack);
-        let resize = rect_of(&k, KeyKind::ResizeOpen);
+        let settings = rect_of(&k, KeyKind::SettingsOpen);
         let update = rect_of(&k, KeyKind::UpdateOpen);
         assert!((update.right - update.left - (toggle.right - toggle.left)).abs() < 1e-3);
         assert!((update.bottom - update.top - (toggle.bottom - toggle.top)).abs() < 1e-3);
-        assert!(update.left > resize.right && (update.top - back.top).abs() < 3.0);
+        // Ряд настройки — прямо над рядом с «←», кнопка последняя в нём.
+        assert!(update.left > settings.right && (update.top - toggle.top).abs() < 1e-3);
+        assert!(update.bottom <= back.top + 1e-3);
         // Без подписи: значок (шестерёнка, плавающий режим и загрузка — три значка).
         let f = k.frame();
         assert_eq!(f.icons.len(), 3);
@@ -3442,17 +3429,19 @@ mod tests {
         assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_) | Effect::SendKey(_))));
         assert!(k.menu_open(), "меню остаётся открытым");
 
-        // В плавающем режиме «↕» нет, кнопка встаёт сразу правее «←».
+        // В плавающем режиме «↕» нет, а кнопки остаются в тех же колонках.
         let mut f = kb_floating();
         tap(&mut f, "?123");
         tap(&mut f, "⚙");
-        let back = rect_of(&f, KeyKind::MenuBack);
+        let panel = f.panel_rect().expect("панель");
         let update = rect_of(&f, KeyKind::UpdateOpen);
-        assert!(update.left > back.right && (update.top - back.top).abs() < 3.0);
+        let settings = rect_of(&f, KeyKind::SettingsOpen);
+        assert!(f.rects.iter().all(|r| r.key.kind != KeyKind::ResizeOpen));
+        assert!(update.left > settings.right && update.right <= panel.right);
     }
 
     #[test]
-    fn words_button_is_a_square_after_templates_and_asks_to_open_the_words_screen() {
+    fn words_button_comes_after_templates_and_asks_to_open_the_words_screen() {
         let mut k = kb();
         open_menu(&mut k);
         let toggle = rect_of(&k, KeyKind::FloatToggle);
@@ -3475,6 +3464,114 @@ mod tests {
         let words = rect_of(&f, KeyKind::WordsOpen);
         let panel = f.panel_rect().expect("панель");
         assert!(words.left > templates.right && words.right <= panel.right);
+    }
+
+    /// Все кнопки главного меню (без «←»).
+    fn menu_buttons(k: &Keyboard) -> Vec<&KeyRect> {
+        k.rects
+            .iter()
+            .filter(|r| r.key.kind != KeyKind::MenuBack)
+            .collect()
+    }
+
+    #[test]
+    fn menu_buttons_are_one_size_wider_than_tall_and_do_not_overlap() {
+        for mut k in [kb(), kb_floating()] {
+            tap(&mut k, "?123");
+            tap(&mut k, "⚙");
+            let back = rect_of(&k, KeyKind::MenuBack);
+            let panel = k.panel_rect();
+            let right_edge = panel.map_or(k.width, |p| p.right);
+            let first = menu_buttons(&k)[0].rect;
+            let (w, h) = (first.right - first.left, first.bottom - first.top);
+            assert!(w > h, "кнопка шире, чем выше: {w} × {h}");
+            assert!(h < k.row_height() && h > k.row_height() - 2.0 * k.gap());
+            let all = menu_buttons(&k);
+            for (i, a) in all.iter().enumerate() {
+                assert!((a.rect.right - a.rect.left - w).abs() < 1e-3);
+                assert!((a.rect.bottom - a.rect.top - h).abs() < 1e-3);
+                assert!(a.rect.left >= back.right && a.rect.right <= right_edge);
+                for b in &all[i + 1..] {
+                    let apart = a.hit.right <= b.hit.left + 1e-3
+                        || b.hit.right <= a.hit.left + 1e-3
+                        || a.hit.bottom <= b.hit.top + 1e-3
+                        || b.hit.bottom <= a.hit.top + 1e-3;
+                    assert!(apart, "области касания пересекаются: {:?} и {:?}", a.key.kind, b.key.kind);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn menu_puts_daily_tools_in_the_bottom_row_and_setup_right_above_it() {
+        let mut k = kb();
+        open_menu(&mut k);
+        let back = rect_of(&k, KeyKind::MenuBack);
+        let tops = |kinds: &[KeyKind]| -> Vec<f32> {
+            kinds.iter().map(|&kind| rect_of(&k, kind).top).collect()
+        };
+        // Нижний ряд — на одной линии с «←», слева направо: ИИ, буфер, шаблоны, слова.
+        let tools = [KeyKind::AiOpen, KeyKind::ClipOpen, KeyKind::TemplateOpen, KeyKind::WordsOpen];
+        for t in tops(&tools) {
+            assert!((t - back.top).abs() < 3.0);
+        }
+        for pair in tools.windows(2) {
+            assert!(rect_of(&k, pair[0]).right < rect_of(&k, pair[1]).left);
+        }
+        // Ряд настройки — ровно над ним, одна линия.
+        let setup = [
+            KeyKind::ColorOpen,
+            KeyKind::FloatToggle,
+            KeyKind::ResizeOpen,
+            KeyKind::SettingsOpen,
+            KeyKind::UpdateOpen,
+        ];
+        let row = tops(&setup);
+        for t in &row {
+            assert!((t - row[0]).abs() < 1e-3);
+        }
+        assert!(row[0] < back.top && back.top - row[0] < 2.0 * k.row_height());
+        for pair in setup.windows(2) {
+            assert!(rect_of(&k, pair[0]).right < rect_of(&k, pair[1]).left);
+        }
+        // Колонки общие: «🎨» над «AI», «⚙» над «📖»... кнопки с одинаковым номером колонки совпадают.
+        let ai = rect_of(&k, KeyKind::AiOpen);
+        let color = rect_of(&k, KeyKind::ColorOpen);
+        assert!((ai.left - color.left).abs() < 1e-3);
+        let words = rect_of(&k, KeyKind::WordsOpen);
+        let settings = rect_of(&k, KeyKind::SettingsOpen);
+        assert!((words.left - settings.left).abs() < 1e-3);
+    }
+
+    #[test]
+    fn menu_columns_stay_put_when_floating_mode_hides_resize() {
+        // Колонка кнопки — по центру её области касания: она не зависит от того, упёрлась ли
+        // кнопка в предел ширины.
+        let column = |k: &Keyboard, left: f32, width: f32| {
+            let hit = k.rects.iter().find(|r| r.key.kind == KeyKind::SettingsOpen).unwrap().hit;
+            ((hit.center_x() - left) / width * 10.0).round() / 10.0
+        };
+        let mut k = kb();
+        open_menu(&mut k);
+        let docked = column(&k, 0.0, k.width);
+        let mut f = kb_floating();
+        tap(&mut f, "?123");
+        tap(&mut f, "⚙");
+        let p = f.panel_rect().expect("панель");
+        assert!((docked - column(&f, p.left, p.right - p.left)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn menu_with_ai_row_keeps_clip_and_templates_out_and_closes_the_gap() {
+        let mut k = kb();
+        k.set_extra_row(true);
+        open_menu(&mut k);
+        assert!(k.rects.iter().all(|r| !matches!(r.key.kind, KeyKind::ClipOpen | KeyKind::TemplateOpen)));
+        let ai = rect_of(&k, KeyKind::AiOpen);
+        let words = rect_of(&k, KeyKind::WordsOpen);
+        let back = rect_of(&k, KeyKind::MenuBack);
+        assert!(words.left > ai.right && (words.top - back.top).abs() < 3.0);
+        assert!((words.left - ai.right) < (ai.right - ai.left), "кнопки идут вплотную, без дыры");
     }
 
     #[test]
@@ -3783,16 +3880,19 @@ mod tests {
     }
 
     #[test]
-    fn menu_has_a_resize_button_next_to_back_only_when_docked() {
+    fn menu_has_a_resize_button_in_the_settings_row_only_when_docked() {
         let mut k = kb();
         open_menu(&mut k);
         let resize = rect_of(&k, KeyKind::ResizeOpen);
         let back = rect_of(&k, KeyKind::MenuBack);
         let toggle = rect_of(&k, KeyKind::FloatToggle);
-        // Квадрат того же размера, что и остальные кнопки, в нижнем ряду правее «←».
+        // Того же размера, что и остальные кнопки, в ряду настройки (над рядом с «←») между
+        // кнопкой режима и настройками.
+        let settings = rect_of(&k, KeyKind::SettingsOpen);
         assert!((resize.right - resize.left - (toggle.right - toggle.left)).abs() < 1e-3);
         assert!((resize.bottom - resize.top - (toggle.bottom - toggle.top)).abs() < 1e-3);
-        assert!(resize.left > back.right && (resize.top - back.top).abs() < 3.0);
+        assert!(resize.left > toggle.right && resize.right < settings.left);
+        assert!((resize.top - toggle.top).abs() < 1e-3 && resize.bottom <= back.top + 1e-3);
         let labels: Vec<String> = k.frame().keys.iter().map(|d| d.label.clone()).collect();
         assert!(!labels.contains(&"Размер клавиатуры".to_string()));
         assert!(labels.contains(&"↕".to_string()));
@@ -4157,14 +4257,14 @@ mod tests {
     }
 
     #[test]
-    fn clip_button_is_a_square_after_update_in_the_bottom_row_and_opens_the_panel() {
+    fn clip_button_is_after_ai_in_the_bottom_row_and_opens_the_panel() {
         let mut k = kb();
         open_menu(&mut k);
         let toggle = rect_of(&k, KeyKind::FloatToggle);
-        let update = rect_of(&k, KeyKind::UpdateOpen);
+        let ai = rect_of(&k, KeyKind::AiOpen);
         let clip = rect_of(&k, KeyKind::ClipOpen);
         assert!((clip.right - clip.left - (toggle.right - toggle.left)).abs() < 1e-3);
-        assert!(clip.left > update.right && (clip.top - update.top).abs() < 1e-3);
+        assert!(clip.left > ai.right && (clip.top - ai.top).abs() < 1e-3);
         assert!(!k.clip_open());
 
         let fx = tap_kind(&mut k, KeyKind::ClipOpen);
@@ -4175,13 +4275,13 @@ mod tests {
         assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::ClipClear));
         assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::MenuBack));
 
-        // В плавающем режиме кнопка тоже есть и стоит правее кнопки обновления.
+        // В плавающем режиме кнопка тоже есть и стоит правее кнопки «AI».
         let mut f = kb_floating();
         tap(&mut f, "?123");
         tap(&mut f, "⚙");
-        let update = rect_of(&f, KeyKind::UpdateOpen);
+        let ai = rect_of(&f, KeyKind::AiOpen);
         let clip = rect_of(&f, KeyKind::ClipOpen);
-        assert!(clip.left > update.right);
+        assert!(clip.left > ai.right);
     }
 
     #[test]
@@ -4371,9 +4471,9 @@ mod tests {
         assert!(k.rects.iter().all(|r| {
             !matches!(r.key.kind, KeyKind::ClipOpen | KeyKind::TemplateOpen)
         }));
-        let update = rect_of(&k, KeyKind::UpdateOpen);
+        let ai = rect_of(&k, KeyKind::AiOpen);
         let words = rect_of(&k, KeyKind::WordsOpen);
-        assert!(words.left > update.right && (words.top - update.top).abs() < 1e-3);
+        assert!(words.left > ai.right && (words.top - ai.top).abs() < 1e-3);
         assert!(words.right <= k.width);
 
         // Ряд ИИ-кнопок выключен: кнопки не пропадают, они остаются в меню.
