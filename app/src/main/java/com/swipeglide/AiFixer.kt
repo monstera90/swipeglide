@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.0 (17.12)
+// Версия: 1.1 (17.12)
 
 import android.content.Context
 import android.os.Handler
@@ -29,7 +29,14 @@ object AiFixer {
     var busy = false
         private set
 
-    fun fix(context: Context, text: String, done: (Result<String>) -> Unit) {
+    fun fix(context: Context, text: String, done: (Result<String>) -> Unit) =
+        run(context, { clean(it.fix(text), text) }, done)
+
+    /** Продолжение для [text]: только добавляемая часть, с нужным пробелом в начале. */
+    fun continueText(context: Context, text: String, done: (Result<String>) -> Unit) =
+        run(context, { Continuation.join(text, it.continueText(text.trim())) }, done)
+
+    private fun run(context: Context, job: (TextFixBackend) -> String, done: (Result<String>) -> Unit) {
         busy = true
         worker.execute {
             idle?.cancel(false)
@@ -39,7 +46,7 @@ object AiFixer {
                     backend = it
                     loaded = true
                 }
-                clean(model.fix(text), text)
+                job(model)
             }
             idle = worker.schedule({ close() }, IDLE_SECONDS, TimeUnit.SECONDS)
             main.post {

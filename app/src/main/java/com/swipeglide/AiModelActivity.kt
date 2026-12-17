@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.0 (17.12)
+// Версия: 1.1 (17.12)
 
 import android.app.Activity
 import android.content.Intent
@@ -38,8 +38,8 @@ class AiModelActivity : Activity() {
             textSize = 16f
             text = "Скачайте модель в формате .litertlm (например, gemma-4-E2B-it с huggingface.co/litert-community) " +
                 "и выберите файл. Он скопируется в приложение, после этого скачанный оригинал можно удалить.\n\n" +
-                "Использование: удерживайте точку на клавиатуре. Исправляется выделенный текст или " +
-                "последнее предложение. Всё считается на устройстве."
+                "Удерживайте точку: исправится выделенный текст или последнее предложение. " +
+                "Удерживайте запятую: нейросеть допишет текст. Всё считается на устройстве."
         })
         status = TextView(this).apply { setPadding(0, pad, 0, pad) }
         column.addView(status)

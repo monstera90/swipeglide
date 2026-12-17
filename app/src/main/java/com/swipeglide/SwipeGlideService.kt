@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.8 (17.12)
+// Версия: 3.9 (17.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -27,7 +27,7 @@ import android.view.inputmethod.InputContentInfo
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
  * [wordBeforeCursor], [onUserWordsChanged],
  * [onFloatingChanged], [onFloatMoved], [openSettings], [openWords], [checkForUpdate], [onColorChanged], [onScaleChanged],
- * [onAiFix], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
+ * [onAiFix], [onAiContinue], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
  *
  * Буфер обмена (кнопка «📋» в меню): сервис следит за системным буфером и запоминает последние 10 записей —
  * текст и картинки ([clipboard]); панель с карточками рисуют Rust и [ClipboardPanel].
@@ -459,20 +459,7 @@ class SwipeGlideService : InputMethodService() {
 
     /** Долгое нажатие на точку (вызывается из Rust): исправить выделение или последнее предложение. */
     fun onAiFix() {
-        if (isPasswordField(currentInputEditorInfo)) {
-            showToast("В полях пароля нейросеть не работает.", long = false)
-            return
-        }
-        if (AiFixer.busy) {
-            showToast("Ещё исправляю предыдущий текст…", long = false)
-            return
-        }
-        if (!ModelStore.file(this).isFile) {
-            showToast("Модель не подключена. Выберите файл .litertlm.")
-            val intent = Intent(this, AiModelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { startActivity(intent) }
-            return
-        }
+        if (!aiReady()) return
         val connection = currentInputConnection ?: return
         val selected = connection.getSelectedText(0)?.toString().orEmpty()
         val fromSelection = selected.isNotEmpty()
@@ -501,6 +488,62 @@ class SwipeGlideService : InputMethodService() {
             val trail = original.takeLastWhile { it.isWhitespace() }
             replaceText(session, original, lead + fixed + trail, fromSelection)
         }
+    }
+
+    /** Долгое нажатие на запятую (вызывается из Rust): дописать текст перед курсором. */
+    fun onAiContinue() {
+        if (!aiReady()) return
+        val connection = currentInputConnection ?: return
+        if (!connection.getSelectedText(0).isNullOrEmpty()) {
+            showToast("Снимите выделение: продолжение добавляется у курсора.", long = false)
+            return
+        }
+        val before = connection.getTextBeforeCursor(AI_CONTEXT_CHARS, 0)?.toString().orEmpty()
+        // Если взят не весь текст, начинаем с целого предложения или хотя бы слова.
+        val context = if (before.length < AI_CONTEXT_CHARS) before else {
+            val cut = SENTENCE_END.find(before)?.range?.last ?: before.indexOf(' ')
+            before.substring(cut + 1)
+        }
+        if (context.isBlank()) {
+            showToast("Сначала напишите начало текста.", long = false)
+            return
+        }
+        val session = inputSession
+        showToast(if (AiFixer.loaded) "Дописываю…" else "Загружаю модель…")
+        AiFixer.continueText(applicationContext, context) { result ->
+            val added = result.getOrElse {
+                showToast("Нейросеть не сработала: ${it.message ?: it.javaClass.simpleName}")
+                return@continueText
+            }
+            val target = currentInputConnection
+            if (session != inputSession || target == null || !target.getSelectedText(0).isNullOrEmpty() ||
+                target.getTextBeforeCursor(context.length, 0)?.toString() != context
+            ) {
+                showToast("Текст изменился — продолжение не вставлено.")
+                return@continueText
+            }
+            target.commitText(added, 1)
+            topToast.dismiss()
+        }
+    }
+
+    // Общие проверки перед обращением к нейросети.
+    private fun aiReady(): Boolean {
+        if (isPasswordField(currentInputEditorInfo)) {
+            showToast("В полях пароля нейросеть не работает.", long = false)
+            return false
+        }
+        if (AiFixer.busy) {
+            showToast("Нейросеть ещё занята предыдущим запросом…", long = false)
+            return false
+        }
+        if (!ModelStore.file(this).isFile) {
+            showToast("Модель не подключена. Выберите файл .litertlm.")
+            val intent = Intent(this, AiModelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { startActivity(intent) }
+            return false
+        }
+        return true
     }
 
     // Заменяем, только если поле и текст остались теми же, что были отданы нейросети.
@@ -573,6 +616,9 @@ class SwipeGlideService : InputMethodService() {
 
         /** Самый длинный текст для нейросети (символов): у маленьких моделей короткий контекст. */
         const val AI_MAX_CHARS = 1000
+
+        /** Сколько текста перед курсором видит нейросеть, когда дописывает. */
+        const val AI_CONTEXT_CHARS = 600
 
         /** Конец предыдущего предложения. */
         val SENTENCE_END = Regex("[.!?…]+[\"»)]*\\s+")
