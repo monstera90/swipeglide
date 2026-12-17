@@ -1,6 +1,8 @@
 package com.swipeglide
 
+import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.os.Build
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.CharacterStyle
@@ -19,8 +21,13 @@ class TextFormat {
     var mask = 0
     var packageName = ""
 
-    private val telegram get() = packageName.startsWith("org.telegram") ||
-        packageName.startsWith("org.thunderdog")
+    /** Приложение собрано на коде Telegram (клиенты-форки с другим именем пакета), см. [isTelegramBased]. */
+    var telegramBased = false
+
+    private val telegram get() = telegramBased ||
+        packageName.startsWith("org.telegram") ||
+        packageName.startsWith("org.thunderdog") ||
+        packageName.contains("telegram", ignoreCase = true)
     private val markup get() = telegram || packageName.startsWith("com.viber") ||
         packageName.startsWith("com.whatsapp")
 
@@ -138,5 +145,32 @@ class TextFormat {
         if (same.isEmpty()) return styled(out, bit)
         same.forEach { out.removeSpan(it) }
         return out
+    }
+
+    companion object {
+        private val forkCache = HashMap<String, Boolean>()
+
+        /**
+         * Telegram-клиенты со своим именем пакета (Nekogram, exteraGram, Nagram, AyuGram и др.) не попадают
+         * под проверку по имени, зато сохраняют классы экранов `org.telegram.ui.*`. Если определить пакет
+         * не удалось (например, он скрыт от клавиатуры), ответ не запоминается и проверка повторится.
+         */
+        fun isTelegramBased(pm: PackageManager, pkg: String): Boolean {
+            if (pkg.isEmpty()) return false
+            forkCache[pkg]?.let { return it }
+            return try {
+                val info = if (Build.VERSION.SDK_INT >= 33) {
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES)
+                }
+                val result = info.activities?.any { it.name.startsWith("org.telegram.ui.") } == true
+                forkCache[pkg] = result
+                result
+            } catch (e: Exception) {
+                false
+            }
+        }
     }
 }

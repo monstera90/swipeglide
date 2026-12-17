@@ -157,6 +157,7 @@ class SwipeGlideService : InputMethodService() {
         // поле: открытое меню настроек при этом не закрываем, чтобы режим можно было откатить сразу.
         val afterModeSwitch = SystemClock.uptimeMillis() - floatSwitchedAt < MODE_SWITCH_GRACE_MS
         textFormat.packageName = info?.packageName.orEmpty()
+        textFormat.telegramBased = TextFormat.isTelegramBased(packageManager, textFormat.packageName)
         if (restarting || afterModeSwitch) {
             Native.restart(imeOptions)
         } else {
