@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 4.0 (17.12)
+// Версия: 4.1 (17.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -68,6 +68,10 @@ class SwipeGlideService : InputMethodService() {
 
     // Цвет меняют на экране настроек, пока клавиатура может быть открыта: применяем сразу.
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "extra_row" && Native.setExtraRow(Prefs.extraRow(this))) {
+            keyboard?.onLayoutModeChanged()
+            keyboard?.invalidate()
+        }
         if (key == Prefs.KEY_COLOR) {
             Native.setColor(Prefs.color(this))
             keyboard?.invalidate()
@@ -112,6 +116,7 @@ class SwipeGlideService : InputMethodService() {
         Native.setFloatPos(Prefs.floatX(this), Prefs.floatY(this))
         Native.setColor(Prefs.color(this))
         Native.setScale(Prefs.scale(this))
+        Native.setExtraRow(Prefs.extraRow(this))
         keyboard = view
         Native.setClipCount(clipboard.size())
         Native.setTmplCount(templates.size())
@@ -122,6 +127,8 @@ class SwipeGlideService : InputMethodService() {
         super.onStartInputView(info, restarting)
         // Галочки могли переключить на экране настроек, пока клавиатура была скрыта.
         Native.setAutoSpace(Prefs.autoSpace(this))
+        // Высоту ниже пересчитает onLayoutModeChanged.
+        Native.setExtraRow(Prefs.extraRow(this))
         // Режим и положение панели могли измениться, пока клавиатура была скрыта.
         val modeChanged = Native.setFloating(Prefs.floating(this))
         val posChanged = Native.setFloatPos(Prefs.floatX(this), Prefs.floatY(this))
@@ -463,7 +470,7 @@ class SwipeGlideService : InputMethodService() {
         runCatching { startActivity(intent) }
     }
 
-    /** Долгое нажатие на точку (вызывается из Rust): исправить выделение или последнее предложение. */
+    /** Кнопка «AI✓» (вызывается из Rust): исправить выделение или последнее предложение. */
     fun onAiFix() {
         if (!aiReady()) return
         val connection = currentInputConnection ?: return
@@ -496,7 +503,7 @@ class SwipeGlideService : InputMethodService() {
         }
     }
 
-    /** Долгое нажатие на запятую (вызывается из Rust): дописать текст перед курсором. */
+    /** Кнопка «AI→» (вызывается из Rust): дописать текст перед курсором. */
     fun onAiContinue() {
         if (!aiReady()) return
         val connection = currentInputConnection ?: return

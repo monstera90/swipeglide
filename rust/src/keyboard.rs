@@ -1,4 +1,4 @@
-// Версия: 3.3 (17.12)
+// Версия: 3.4 (17.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -89,11 +89,6 @@ const IME_ACTION_NEXT: i32 = 5;
 const IME_ACTION_DONE: i32 = 6;
 /// EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING: поле просит ничего не запоминать.
 const IME_FLAG_NO_PERSONALIZED_LEARNING: i32 = 0x0100_0000;
-
-/// Клавиши, долгое нажатие на которые запускает нейросеть (точка и запятая в нижнем ряду).
-fn is_ai_key(key: &Key) -> bool {
-    key.kind == KeyKind::Char && (key.label == "." || key.label == ",")
-}
 
 pub const REPEAT_DELAY_MS: i64 = 400;
 pub const REPEAT_INTERVAL_MS: i64 = 50;
@@ -281,9 +276,9 @@ pub enum Effect {
     TemplateEdit(usize),
     /// Кнопка «＋» в панели шаблонов: открыть редактор нового шаблона.
     TemplateAdd,
-    /// Долгое нажатие на точку: исправить фразу перед курсором или выделение нейросетью.
+    /// Кнопка «AI✓»: исправить фразу перед курсором или выделение нейросетью.
     AiFix,
-    /// Долгое нажатие на запятую: дописать текст перед курсором нейросетью.
+    /// Кнопка «AI→»: дописать текст перед курсором нейросетью.
     AiContinue,
 }
 
@@ -419,6 +414,8 @@ pub struct Keyboard {
     ime_options: i32,
     letters: Vec<Vec<Key>>,
     symbol_rows: Vec<Vec<Key>>,
+    /// Показывать дополнительный ряд кнопок над клавиатурой (настройка).
+    extra_row: bool,
     rects: Vec<KeyRect>,
     /// (id пальца, индекс в `rects`)
     pressed: Vec<(i32, usize)>,
@@ -485,6 +482,7 @@ impl Keyboard {
             ime_options: IME_FLAG_NO_ENTER_ACTION,
             letters: layout::letters(Lang::Ru),
             symbol_rows: layout::symbols(),
+            extra_row: false,
             rects: Vec::new(),
             pressed: Vec::new(),
             repeat_pointer: None,
@@ -512,6 +510,21 @@ impl Keyboard {
             self.theme = color;
             self.picker.set(color);
         }
+    }
+
+    /// Показать или убрать дополнительный ряд. `true` — высота клавиатуры изменилась.
+    pub fn set_extra_row(&mut self, on: bool) -> bool {
+        if self.extra_row == on {
+            return false;
+        }
+        self.extra_row = on;
+        self.rebuild_rects();
+        true
+    }
+
+    /// Сколько рядов у клавиатуры вместе с дополнительным.
+    fn row_count(&self) -> usize {
+        self.letters.len() + usize::from(self.extra_row)
     }
 
     /// Включить или выключить автоматический пробел после слова, введённого свайпом.
@@ -605,7 +618,7 @@ impl Keyboard {
         if self.screen_h <= 0.0 {
             return SCALE_MAX;
         }
-        let rows = self.letters.len().max(1) as f32;
+        let rows = self.row_count().max(1) as f32;
         let fit = (self.screen_h * SCALE_SCREEN_FRACTION - self.v_pad() * 2.0)
             / (self.base_row_height() * rows);
         fit.min(SCALE_MAX).max(1.0)
@@ -682,7 +695,7 @@ impl Keyboard {
 
     /// Высота плавающей панели: ручка, ряды и отступы.
     fn float_total_h(&self) -> f32 {
-        self.float_handle_h() + self.row_height() * self.letters.len() as f32 + self.v_pad() * 2.0
+        self.float_handle_h() + self.row_height() * self.row_count() as f32 + self.v_pad() * 2.0
     }
 
     /// Плавающая панель целиком (с ручкой) в координатах view; `None`, если режим выключен
@@ -917,7 +930,7 @@ impl Keyboard {
             let need = self.float_total_h() + self.float_bottom_reserve() + 16.0 * self.density;
             return need.max(self.screen_h * FLOAT_AREA_FRACTION) as i32;
         }
-        (self.row_height() * self.letters.len() as f32
+        (self.row_height() * self.row_count() as f32
             + self.v_pad() * 2.0
             + self.bottom_inset
             + self.tail_space()) as i32
@@ -1004,7 +1017,13 @@ impl Keyboard {
             } else {
                 &self.letters
             };
-            for (r, row) in rows.iter().enumerate() {
+            let extra = if self.extra_row {
+                layout::extra_row()
+            } else {
+                Vec::new()
+            };
+            let all = std::iter::once(&extra).chain(rows.iter()).filter(|row| !row.is_empty());
+            for (r, row) in all.enumerate() {
                 let total: f32 = row.iter().map(|k| k.weight).sum();
                 let unit = kw / total;
                 let top = oy + self.v_pad() + r as f32 * rh;
@@ -1046,12 +1065,12 @@ impl Keyboard {
         }
         if self.clip {
             // «🗑» стоит в ряду над «←»; всё остальное место — карточки записей.
-            let above = self.letters.len().saturating_sub(2);
+            let above = self.row_count().saturating_sub(2);
             out.push(self.row_key(above, "🗑", KeyKind::ClipClear, 0.0, MENU_BUTTON_UNITS));
             out.extend(self.clip_cards());
         } else if self.tmpl {
             // «＋» стоит в ряду над «←»; всё остальное место — карточки шаблонов.
-            let above = self.letters.len().saturating_sub(2);
+            let above = self.row_count().saturating_sub(2);
             out.push(self.row_key(above, "＋", KeyKind::TemplateAdd, 0.0, MENU_BUTTON_UNITS));
             out.extend(self.panel_cards(
                 self.tmpl_count.min(TEMPLATE_MAX),
@@ -1061,7 +1080,7 @@ impl Keyboard {
             ));
         } else if self.palette {
             // Пиктограмма без подписи; стоит в ряду над «←».
-            let above = self.letters.len().saturating_sub(2);
+            let above = self.row_count().saturating_sub(2);
             out.push(self.row_key(above, "↺", KeyKind::ColorReset, 0.0, MENU_BUTTON_UNITS));
         } else {
             out.push(self.menu_square(0, "", KeyKind::FloatToggle));
@@ -1078,7 +1097,7 @@ impl Keyboard {
             if !self.floating {
                 let (ox, _, kw) = self.board();
                 let left = ox + kw / 10.0 * MENU_BUTTON_UNITS + 12.0 * self.density;
-                let row = self.letters.len().saturating_sub(1);
+                let row = self.row_count().saturating_sub(1);
                 out.push(self.menu_square_at(row, "↕", KeyKind::ResizeOpen, left));
             }
             // Проверка обновлений: в нижнем ряду следующей по порядку квадратной кнопкой
@@ -1097,7 +1116,7 @@ impl Keyboard {
                 if !self.floating {
                     left += step;
                 }
-                let row = self.letters.len().saturating_sub(1);
+                let row = self.row_count().saturating_sub(1);
                 out.push(self.menu_square_at(row, "", KeyKind::UpdateOpen, left));
                 // Буфер обмена: следующая квадратная кнопка в том же ряду.
                 out.push(self.menu_square_at(row, "📋", KeyKind::ClipOpen, left + step));
@@ -1120,7 +1139,7 @@ impl Keyboard {
         }
         let (ox, oy, kw) = self.board();
         let gap = self.gap();
-        let rows_h = self.letters.len().max(1) as f32 * self.row_height();
+        let rows_h = self.row_count().max(1) as f32 * self.row_height();
         let left = ox + kw / 10.0 * MENU_BUTTON_UNITS + gap;
         let right = ox + kw - gap;
         if right <= left || rows_h <= 0.0 {
@@ -1223,7 +1242,7 @@ impl Keyboard {
 
     /// Клавиша в нижнем ряду от `from` до `to` десятых долей ширины клавиатуры.
     fn bottom_key(&self, label: &str, kind: KeyKind, from: f32, to: f32) -> KeyRect {
-        self.row_key(self.letters.len().saturating_sub(1), label, kind, from, to)
+        self.row_key(self.row_count().saturating_sub(1), label, kind, from, to)
     }
 
     /// Клавиша в ряду `row` от `from` до `to` десятых долей ширины клавиатуры.
@@ -1259,7 +1278,7 @@ impl Keyboard {
         }
         let (ox, oy, kw) = self.board();
         let gap = self.gap();
-        let rows_h = self.letters.len().max(1) as f32 * self.row_height();
+        let rows_h = self.row_count().max(1) as f32 * self.row_height();
         // Левая колонка кнопок («↺», «←») и по зазору с каждой стороны от палитры.
         let min_left = ox + kw / 10.0 * MENU_BUTTON_UNITS + gap;
         let max_width = (ox + kw - gap - min_left).max(0.0);
@@ -1346,9 +1365,6 @@ impl Keyboard {
 
     /// Подсказка долгого нажатия («ё» над «е»), с учётом Shift.
     fn hint_for(&self, key: &Key) -> String {
-        if is_ai_key(key) {
-            return if key.label == "," { "AI→" } else { "AI✓" }.to_string();
-        }
         match key.alt {
             Some(alt) if key.kind == KeyKind::Char => {
                 if self.shift != Shift::Off {
@@ -1414,6 +1430,9 @@ impl Keyboard {
                         | KeyKind::TemplateOpen
                         | KeyKind::WordsOpen
                         | KeyKind::AiOpen
+                        | KeyKind::AiContinue
+                        | KeyKind::AiFix
+                        | KeyKind::Stub
                         | KeyKind::TemplateItem(_)
                 ) {
                     palette.key
@@ -1571,7 +1590,6 @@ impl Keyboard {
                         self.space_anchor = Some((id, x));
                     }
                     if self.rects[idx].key.alt.is_some()
-                        || is_ai_key(&self.rects[idx].key)
                         || matches!(kind, KeyKind::ClipItem(_) | KeyKind::TemplateItem(_))
                     {
                         self.long_press = Some((id, idx, now + LONG_PRESS_MS));
@@ -1598,7 +1616,7 @@ impl Keyboard {
                             d.moved = moved;
                         }
                         if moved {
-                            let rows = self.letters.len().max(1) as f32;
+                            let rows = self.row_count().max(1) as f32;
                             // Палец вверх (dy < 0) — выше клавиатура.
                             let scale = (start_scale - dy / (self.base_row_height() * rows))
                                 .clamp(SCALE_MIN, self.scale_max());
@@ -1854,23 +1872,6 @@ impl Keyboard {
             }
             return;
         }
-        // Долгое нажатие на точку или запятую запускает нейросеть; сам знак не вводится.
-        if self.rects.get(idx).map_or(false, |kr| is_ai_key(&kr.key)) {
-            let effect = if self.rects[idx].key.label == "," {
-                Effect::AiContinue
-            } else {
-                Effect::AiFix
-            };
-            if self.pressed.iter().any(|p| p.0 == id && p.1 == idx) {
-                self.pressed.retain(|p| p.0 != id);
-                // Текст сейчас изменит нейросеть: набранное слово и свайп-слово забываем.
-                self.typed.clear();
-                self.swiped = None;
-                fx.push(Effect::Haptic);
-                fx.push(effect);
-            }
-            return;
-        }
         let alt = match self.rects.get(idx).and_then(|kr| kr.key.alt) {
             Some(alt) => alt,
             None => return,
@@ -2111,6 +2112,18 @@ impl Keyboard {
             KeyKind::AiOpen => {
                 fx.push(Effect::OpenAi);
             }
+            KeyKind::AiContinue | KeyKind::AiFix => {
+                // Текст сейчас изменит нейросеть: набранное и свайп-слово забываем.
+                self.typed.clear();
+                self.swiped = None;
+                self.space_after = None;
+                fx.push(if kind == KeyKind::AiFix {
+                    Effect::AiFix
+                } else {
+                    Effect::AiContinue
+                });
+            }
+            KeyKind::Stub => {}
             KeyKind::WordsOpen => {
                 fx.push(Effect::OpenWords);
             }
@@ -2568,27 +2581,28 @@ mod tests {
     }
 
     #[test]
-    fn long_press_dot_asks_ai_and_types_nothing() {
+    fn extra_row_adds_eleven_keys_with_ai_first() {
         let mut k = kb_lang(Lang::Ru);
-        let (x, y) = center(&k, ".");
-        let mut fx = Vec::new();
-        assert!(k.touch(TouchAction::Down, 1, x, y, 0, &mut fx).start_tick);
-        k.tick(LONG_PRESS_MS, &mut fx);
-        k.touch(TouchAction::Up, 1, x, y, LONG_PRESS_MS + 20, &mut fx);
-        assert!(fx.contains(&Effect::AiFix));
-        assert!(!fx.contains(&commit(".")));
+        let low = k.height_px();
+        assert!(k.set_extra_row(true));
+        assert!(k.height_px() > low);
+        assert_eq!(layout::extra_row().len(), 11);
+        assert!(tap_kind(&mut k, KeyKind::AiContinue).contains(&Effect::AiContinue));
+        assert!(tap_kind(&mut k, KeyKind::AiFix).contains(&Effect::AiFix));
     }
 
     #[test]
-    fn long_press_comma_asks_ai_to_continue() {
+    fn long_press_on_dot_and_comma_no_longer_calls_ai() {
         let mut k = kb_lang(Lang::Ru);
-        let (x, y) = center(&k, ",");
-        let mut fx = Vec::new();
-        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
-        k.tick(LONG_PRESS_MS, &mut fx);
-        k.touch(TouchAction::Up, 1, x, y, LONG_PRESS_MS + 20, &mut fx);
-        assert!(fx.contains(&Effect::AiContinue));
-        assert!(!fx.contains(&commit(",")));
+        for label in [".", ","] {
+            let (x, y) = center(&k, label);
+            let mut fx = Vec::new();
+            k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+            k.tick(LONG_PRESS_MS, &mut fx);
+            k.touch(TouchAction::Up, 1, x, y, LONG_PRESS_MS + 20, &mut fx);
+            assert!(fx.contains(&commit(label)));
+            assert!(!fx.contains(&Effect::AiFix) && !fx.contains(&Effect::AiContinue));
+        }
     }
 
     #[test]

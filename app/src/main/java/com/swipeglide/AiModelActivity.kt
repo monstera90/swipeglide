@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.0 (17.12)
+// Версия: 2.1 (17.12)
 
 import android.app.Activity
 import android.content.Intent
@@ -45,8 +45,13 @@ class AiModelActivity : Activity() {
             setPadding(dp(20), dp(8), dp(20), dp(32))
         }
         header("Нейросеть", 26f)
-        note("Удерживайте точку — исправить выделенное или последнее предложение. " +
-            "Удерживайте запятую — дописать. Всё считается на устройстве.")
+        note("Кнопки дополнительного ряда: «AI✓» — исправить ошибки в выделенном или последнем предложении, " +
+            "«AI→» — дописать. Всё считается на устройстве.")
+        column.addView(CheckBox(this).apply {
+            text = "Дополнительный ряд кнопок клавиатуры (без него AI-функции недоступны)"
+            isChecked = Prefs.extraRow(this@AiModelActivity)
+            setOnCheckedChangeListener { _, on -> Prefs.setExtraRow(this@AiModelActivity, on) }
+        })
 
         header("Модель")
         status = note("")
@@ -61,8 +66,8 @@ class AiModelActivity : Activity() {
             update()
         }
 
-        header("Стиль")
-        note("Действует и на исправление, и на продолжение.")
+        header("Стиль продолжения")
+        note("Только для «AI→». Исправление лишь убирает ошибки.")
         options(AiStyles.styles, Prefs.aiStyle(this)) { Prefs.setAiStyle(this, it) }
 
         header("Длина продолжения")
@@ -97,7 +102,7 @@ class AiModelActivity : Activity() {
 
         header("Попробовать")
         column.addView(EditText(this).apply {
-            hint = "Напишите здесь и удержите точку или запятую"
+            hint = "Напишите здесь и нажмите «AI→» или «AI✓»"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             minLines = 3

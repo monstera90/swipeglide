@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.9 (17.12)
+// Версия: 1.10 (17.12)
 
 import android.content.ComponentName
 import android.content.Context
@@ -66,6 +66,14 @@ object Prefs {
 
     fun setLearnWords(context: Context, enabled: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LEARN_WORDS, enabled).apply()
+    }
+
+    /** Дополнительный ряд кнопок клавиатуры (на нём функции нейросети). По умолчанию выключен. */
+    fun extraRow(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("extra_row", false)
+
+    fun setExtraRow(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("extra_row", enabled).apply()
     }
 
     /** Считать нейросеть на GPU. По умолчанию выключено (CPU работает везде). */

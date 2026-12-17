@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.2 (17.12)
+// Версия: 1.3 (17.12)
 
 import android.content.Context
 import android.os.Handler
@@ -28,7 +28,7 @@ object AiFixer {
         private set
 
     fun fix(context: Context, text: String, done: (Result<String>) -> Unit) =
-        run(context, { clean(it.fix(text), text, Prefs.aiStyle(context) != 0) }, done)
+        run(context, { clean(it.fix(text), text) }, done)
 
     /** Продолжение для [text]: только добавляемая часть, с нужным пробелом в начале. */
     fun continueText(context: Context, text: String, done: (Result<String>) -> Unit) =
@@ -69,7 +69,7 @@ object AiFixer {
     }
 
     // Убираем кавычки вокруг ответа и отбрасываем пустой или явно «разговорчивый» ответ.
-    private fun clean(answer: String, source: String, styled: Boolean): String {
+    private fun clean(answer: String, source: String): String {
         var out = answer.trim()
         for ((open, shut) in listOf('"' to '"', '«' to '»', '“' to '”')) {
             if (out.length > 1 && out.first() == open && out.last() == shut && source.first() != open) {
@@ -77,8 +77,7 @@ object AiFixer {
             }
         }
         check(out.isNotEmpty()) { "модель вернула пустой ответ" }
-        // Стиль может немного удлинить текст.
-        val limit = if (styled) source.length * 2 + 60 else source.length * 3 / 2 + 40
+        val limit = source.length * 3 / 2 + 40
         check(out.length <= limit) { "модель ответила не по делу, текст не изменён" }
         return out
     }

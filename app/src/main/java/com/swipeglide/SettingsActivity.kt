@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.8 (17.12)
+// Версия: 1.9 (17.12)
 
 import android.app.Activity
 import android.os.Bundle
@@ -22,6 +22,7 @@ class SettingsActivity : Activity(), View.OnClickListener {
         Dictionaries.load(this)
         Native.settingsCreate(this)
         // Галочку создаёт Rust, а её состояние хранится в настройках.
+        findViewById<CheckBox>(ID_EXTRA_ROW)?.isChecked = Prefs.extraRow(this)
         findViewById<CheckBox>(ID_AUTO_SPACE)?.isChecked = Prefs.autoSpace(this)
         findViewById<CheckBox>(ID_LEARN_WORDS)?.isChecked = Prefs.learnWords(this)
         findViewById<CheckBox>(ID_SHOW_ICON)?.isChecked = Prefs.showIcon(this)
@@ -37,6 +38,10 @@ class SettingsActivity : Activity(), View.OnClickListener {
     }
 
     override fun onClick(v: View) {
+        if (v.id == ID_EXTRA_ROW) {
+            Prefs.setExtraRow(this, (v as CheckBox).isChecked)
+            return
+        }
         if (v.id == ID_AUTO_SPACE) {
             Prefs.setAutoSpace(this, (v as CheckBox).isChecked)
             return
@@ -61,6 +66,9 @@ class SettingsActivity : Activity(), View.OnClickListener {
     }
 
     private companion object {
+        /** Совпадает с ID_EXTRA_ROW в rust/src/settings.rs. */
+        const val ID_EXTRA_ROW = 1011
+
         /** Совпадает с ID_AUTO_SPACE в rust/src/settings.rs. */
         const val ID_AUTO_SPACE = 1005
 

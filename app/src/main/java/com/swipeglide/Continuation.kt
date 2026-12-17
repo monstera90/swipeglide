@@ -1,9 +1,19 @@
 package com.swipeglide
-// Версия: 1.1 (17.12)
+// Версия: 1.2 (17.12)
 
 /** Приведение ответа модели к тому, что можно дописать к тексту пользователя. */
 object Continuation {
     private val END = Regex("[.!?…]+[\"»)]*(?=\\s|$)")
+
+    private val REPLY = Regex(
+        "^(у меня|вс[её] (хорошо|отлично|нормально|в порядке)|спасибо|нормально|отлично|неплохо|" +
+            "(хорошо|да|нет)[,.!]|конечно|i'm |i am |fine|good[,.!]|thanks|not bad)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Текст кончается вопросом, а [answer] похож на ответ собеседника, а не на продолжение автора. */
+    fun isReply(text: String, answer: String): Boolean =
+        text.trim().endsWith("?") && REPLY.containsMatchIn(answer.trim().trimStart('"', '«', '—', '-', ' '))
 
     fun join(text: String, answer: String, length: Int): String {
         var out = answer.trim().removeSurrounding("\"").removeSurrounding("«", "»").trim()

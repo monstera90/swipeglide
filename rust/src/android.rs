@@ -1,4 +1,4 @@
-// Версия: 3.0 (17.12)
+// Версия: 3.1 (17.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -405,6 +405,19 @@ pub extern "system" fn Java_com_swipeglide_Native_setLearning(
         if let Some(ui) = lock().as_mut() {
             ui.kb.set_learning(enabled != 0);
         }
+    })
+}
+
+/// Дополнительный ряд кнопок. `true` — высота клавиатуры изменилась.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setExtraRow(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) -> jboolean {
+    guard(0, || match lock().as_mut() {
+        Some(ui) => ui.kb.set_extra_row(enabled != 0) as jboolean,
+        None => 0,
     })
 }
 

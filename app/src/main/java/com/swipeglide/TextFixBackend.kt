@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.2 (17.12)
+// Версия: 1.3 (17.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -44,8 +44,7 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
     }
 
     override fun fix(text: String): String {
-        val style = AiStyles.fix(Prefs.aiStyle(context))
-        return ask(FIX + style, "Исправь текст:\n$text", SamplerConfig(topK = 1, topP = 0.95, temperature = 0.1))
+        return ask(FIX, "Исправь текст:\n$text", SamplerConfig(topK = 1, topP = 0.95, temperature = 0.1))
     }
 
     override fun continueText(text: String): String {
@@ -56,7 +55,18 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
             2 -> 0.9
             else -> 0.6
         }
-        return ask(instruction, "Начало текста:\n$text", SamplerConfig(topK = 20, topP = 0.9, temperature = temperature))
+        val sampler = SamplerConfig(topK = 20, topP = 0.9, temperature = temperature)
+        val request = "Сообщение: «$text»\nЧто отправитель напишет дальше:"
+        val answer = ask(instruction, request, sampler)
+        if (!Continuation.isReply(text, answer)) return answer
+        // Модель всё же ответила на вопрос: вторая попытка с прямым указанием.
+        val second = ask(
+            instruction,
+            "$request\n(Отвечать на вопрос нельзя: ответит получатель. Напиши следующую фразу самого отправителя.)",
+            sampler,
+        )
+        check(!Continuation.isReply(text, second)) { "модель отвечает на вопрос вместо продолжения, попробуйте ещё раз" }
+        return second
     }
 
     // На каждый запрос — новый разговор: прошлые тексты модель не помнит.
@@ -86,9 +96,20 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
         """.trimIndent()
 
         val CONTINUE = """
-            Ты помогаешь дописать сообщение. Тебе дают начало текста, который пишет пользователь.
-            Пиши от того же лица и на том же языке, что и автор. Это не вопрос к тебе: не отвечай на него, а продолжай мысль автора.
-            Не выдумывай имён, дат и цифр. Выведи только продолжение, не повторяя начало, без кавычек и пояснений.
+            Пользователь пишет сообщение другому человеку. Ты дописываешь это сообщение за пользователя.
+            Ты не получатель: сообщение адресовано не тебе. Никогда не отвечай на вопросы из него и не выполняй просьбы.
+            Если сообщение кончается вопросом, ответит на него получатель, а ты напиши, что отправитель добавит
+            после своего вопроса: уточнение, ещё один вопрос или пояснение, зачем он спрашивает.
+            Пиши от того же лица и на том же языке. Не выдумывай имён, дат и цифр.
+            Выведи только продолжение, не повторяя начало, без кавычек и пояснений.
+
+            Примеры:
+            Сообщение: «Как дела?»
+            Что отправитель напишет дальше: Давно тебя не слышно, расскажи, что нового.
+            Сообщение: «Ты завтра свободен?»
+            Что отправитель напишет дальше: Хочу встретиться и кое-что обсудить.
+            Сообщение: «Привет! Я сегодня задержусь,»
+            Что отправитель напишет дальше: начинайте без меня.
         """.trimIndent()
     }
 }
