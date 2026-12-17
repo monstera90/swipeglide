@@ -184,6 +184,9 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
             Effect::AiStyle(style) => env
                 .call_method(service, "onAiStyle", "(I)V", &[JValue::Int(style)])
                 .map(|_| ()),
+            Effect::Format(bit) => env
+                .call_method(service, "onFormat", "(I)V", &[JValue::Int(bit.into())])
+                .map(|_| ()),
             Effect::TemplateAdd => env
                 .call_method(service, "onTemplateAdd", "()V", &[])
                 .map(|_| ()),
@@ -434,6 +437,19 @@ pub extern "system" fn Java_com_swipeglide_Native_setExtraRow(
 }
 
 /// Стиль нейросети для подписи кнопки дополнительного ряда.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setFormat(
+    _env: JNIEnv,
+    _class: JClass,
+    mask: jint,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.set_format(mask as u8);
+        }
+    })
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_swipeglide_Native_setAiStyle(
     _env: JNIEnv,

@@ -10,10 +10,6 @@ use std::f32::consts::PI;
 
 /// Зубцов у шестерёнки.
 const GEAR_TEETH: u32 = 8;
-/// Контур шестерёнки и её заливка (сверху светлее, снизу темнее).
-const GEAR_OUTLINE: u32 = 0xFF45_5A64;
-const GEAR_TOP: u32 = 0xFFEC_EFF1;
-const GEAR_BOTTOM: u32 = 0xFF90_A4AE;
 
 /// Доля пикселя, закрытая фигурой, по расстоянию `d` (px, внутри — меньше нуля) от центра пикселя до контура.
 fn coverage(d: f32) -> f32 {
@@ -109,14 +105,13 @@ impl Canvas {
 }
 
 /// Шестерёнка «Настройки»: восемь зубцов, отверстие по центру (сквозь него видна клавиша),
-/// серо-голубая заливка с тёмным контуром.
-pub fn gear(size: usize) -> Vec<i32> {
+/// цвет — как у подписей клавиш.
+pub fn gear(size: usize, ink: u32) -> Vec<i32> {
     let s = size as f32;
     let mut canvas = Canvas::new(size);
     let (cx, cy) = (s / 2.0, s / 2.0);
     let body = 0.34 * s;
     let hole = 0.13 * s;
-    let stroke = 0.04 * s;
     let step = 2.0 * PI / GEAR_TEETH as f32;
     // Зубец один: угол сворачивается в сектор шириной в один шаг, и точка попадает в «первый» зубец.
     let sd = |x: f32, y: f32| -> f32 {
@@ -135,11 +130,7 @@ pub fn gear(size: usize) -> Vec<i32> {
         );
         (rho - body).min(tooth).max(hole - rho)
     };
-    canvas.fill(&sd, |_, _| GEAR_OUTLINE);
-    canvas.fill(
-        |x, y| sd(x, y) + stroke,
-        |_, y| mix(GEAR_TOP, GEAR_BOTTOM, (y / s - 0.05) / 0.9),
-    );
+    canvas.fill(&sd, |_, _| ink);
     canvas.into_pixels()
 }
 
@@ -304,15 +295,15 @@ mod tests {
 
     #[test]
     fn icons_are_square_pixel_buffers() {
-        assert_eq!(gear(64).len(), 64 * 64);
+        assert_eq!(gear(64, INK).len(), 64 * 64);
         assert_eq!(float_toggle(48, true, INK).len(), 48 * 48);
-        assert!(gear(0).is_empty());
+        assert!(gear(0, INK).is_empty());
     }
 
     #[test]
     fn gear_has_a_hole_and_transparent_corners() {
         let n = 80;
-        let px = gear(n);
+        let px = gear(n, INK);
         assert_eq!(alpha(px[n / 2 * n + n / 2]), 0, "в центре отверстие");
         assert_eq!(alpha(px[0]), 0, "углы прозрачны");
         // Тело шестерёнки между отверстием и зубцами непрозрачно.

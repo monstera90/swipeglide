@@ -31,6 +31,9 @@ object Native {
     /** Стиль нейросети (Prefs.aiStyle) для подписи кнопки дополнительного ряда. */
     @JvmStatic external fun setAiStyle(style: Int)
 
+    // Включённое оформление текста (биты), для подсветки кнопок.
+    @JvmStatic external fun setFormat(mask: Int)
+
     /** Ставить ли пробел после слова, введённого свайпом (настройка «Ставить пробел автоматически»). */
     @JvmStatic external fun setAutoSpace(enabled: Boolean)
 

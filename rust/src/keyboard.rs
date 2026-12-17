@@ -301,6 +301,8 @@ pub enum Effect {
     AiEmoji,
     /// Стиль переключили кнопкой ряда (код — как в Prefs.aiStyle): Android сохраняет выбор.
     AiStyle(i32),
+    /// Кнопка оформления (бит); 0 — ряд открыт или закрыт, изменилась высота окна.
+    Format(u8),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -385,6 +387,8 @@ struct KeyRect {
 }
 
 pub struct Keyboard {
+    format_open: bool,
+    format: u8,
     density: f32,
     sp: f32,
     width: f32,
@@ -476,8 +480,45 @@ pub struct Keyboard {
 
 impl Keyboard {
     /// `density` — dp→px, `sp` — sp→px (с учётом масштаба шрифта).
+    /// Включённое оформление (биты): им подсвечиваются кнопки. Само оформление ведёт Kotlin.
+    pub fn set_format(&mut self, mask: u8) {
+        self.format = mask;
+    }
+
+    fn format_shown(&self) -> bool {
+        self.format_open && self.extra_row && !self.menu && !self.symbols && !self.resizing
+    }
+
+    /// Ряд оформления: четыре клавиши над кнопкой «Aa» шириной с неё. В плавающем режиме
+    /// места над панелью нет — ряд ложится на строку под кнопкой.
+    fn format_box(&self) -> Option<Rect> {
+        if !self.format_shown() || self.width <= 0.0 {
+            return None;
+        }
+        let row = layout::extra_row();
+        let (ox, oy, kw) = self.board();
+        let unit = kw / row.iter().map(|k| k.weight).sum::<f32>();
+        let at = row.iter().position(|k| k.kind == KeyKind::FormatOpen)?;
+        let before: f32 = row[..at].iter().map(|k| k.weight).sum();
+        let center = ox + unit * (before + row[at].weight / 2.0);
+        let left = (center - 2.0 * unit).clamp(ox, ox + kw - 4.0 * unit);
+        let top = if self.floating {
+            oy + self.v_pad() + self.row_height()
+        } else {
+            0.0
+        };
+        Some(Rect {
+            left,
+            top,
+            right: left + 4.0 * unit,
+            bottom: top + self.row_height(),
+        })
+    }
+
     pub fn new(density: f32, sp: f32) -> Keyboard {
         Keyboard {
+            format_open: false,
+            format: 0,
             density,
             sp,
             width: 0.0,
@@ -667,6 +708,8 @@ impl Keyboard {
     fn tail_space(&self) -> f32 {
         if self.resizing && !self.floating {
             TAIL_DP * self.density
+        } else if self.format_shown() && !self.floating {
+            self.row_height()
         } else {
             0.0
         }
@@ -674,6 +717,9 @@ impl Keyboard {
 
     /// Вкладка хвостика (видимая часть) в координатах view.
     fn tail_rect(&self) -> Option<Rect> {
+        if !self.resizing {
+            return if self.floating { None } else { self.format_box() };
+        }
         if self.tail_space() <= 0.0 || self.width <= 0.0 {
             return None;
         }
@@ -1002,6 +1048,8 @@ impl Keyboard {
         self.drag = None;
         self.picker_drag = None;
         self.resizing = false;
+        self.format_open = false;
+        self.format = 0;
         self.resize_drag = None;
         self.symbols = false;
         self.menu = false;
@@ -1023,7 +1071,10 @@ impl Keyboard {
         let (menu, palette, clip, tmpl, symbols) =
             (self.menu, self.palette, self.clip, self.tmpl, self.symbols);
         let (tmpl_row, from_row) = (self.tmpl_row, self.panel_from_row);
+        let (open, mask) = (self.format_open, self.format);
         self.reset(ime_options);
+        (self.format_open, self.format) = (open, mask);
+        self.rebuild_rects();
         if menu {
             self.menu = true;
             self.palette = palette;
@@ -1088,6 +1139,32 @@ impl Keyboard {
                     }
                     x += w;
                 }
+            }
+        }
+        if let Some(b) = self.format_box() {
+            let w = (b.right - b.left) / 4.0;
+            let g = self.gap() / 2.0;
+            for (i, (label, bit)) in [("Ж", 1u8), ("К", 2), ("Ч\u{332}", 4), ("З\u{336}", 8)]
+                .into_iter()
+                .enumerate()
+            {
+                let left = b.left + w * i as f32;
+                let hit = Rect {
+                    left,
+                    top: b.top,
+                    right: left + w,
+                    bottom: b.bottom,
+                };
+                out.push(KeyRect {
+                    key: layout::Key::new(label, KeyKind::Format(bit), 1.0),
+                    hit,
+                    rect: Rect {
+                        left: left + g,
+                        top: b.top + g,
+                        right: left + w - g,
+                        bottom: b.bottom - g,
+                    },
+                });
             }
         }
         self.rects = out;
@@ -1351,7 +1428,7 @@ impl Keyboard {
                     let ink = if self.floating { COLOR_TEXT } else { palette.text };
                     icons::float_toggle(n, self.floating, ink)
                 }
-                _ => icons::gear(n),
+                _ => icons::gear(n, palette.text),
             };
             out.push(PickerFrame {
                 left: (r.center_x() - size / 2.0).round(),
@@ -1450,6 +1527,10 @@ impl Keyboard {
                     COLOR_KEY_ACCENT
                 } else if kr.key.kind == KeyKind::FloatToggle && self.floating {
                     COLOR_KEY_ACCENT
+                } else if matches!(kr.key.kind, KeyKind::Format(b) if self.format & b != 0)
+                    || (kr.key.kind == KeyKind::FormatOpen && self.format != 0)
+                {
+                    COLOR_KEY_ACCENT
                 } else if matches!(
                     kr.key.kind,
                     KeyKind::Char
@@ -1471,6 +1552,8 @@ impl Keyboard {
                         | KeyKind::AiEmoji
                         | KeyKind::AiStyle
                         | KeyKind::Stub
+                        | KeyKind::FormatOpen
+                        | KeyKind::Format(_)
                         | KeyKind::TemplateItem(_)
                 ) {
                     palette.key
@@ -1478,7 +1561,7 @@ impl Keyboard {
                     palette.special
                 };
                 let label = self.label_for(&kr.key);
-                let small = label.chars().count() > 1;
+                let small = label.chars().count() > 1 && !matches!(kr.key.kind, KeyKind::Format(_));
                 let hint = self.hint_for(&kr.key);
                 DrawKey {
                     rect: kr.rect,
@@ -1495,7 +1578,9 @@ impl Keyboard {
             _ => Vec::new(),
         };
         // Ручка плавающей панели или, при изменении размера, вкладка хвостика.
-        let grip = self.handle_rect().or_else(|| self.tail_rect());
+        let grip = self
+            .handle_rect()
+            .or_else(|| self.tail_rect().filter(|_| self.resizing));
         let handle = grip.map(|h| {
             // «Таблетка» по центру ручки: 36 × 4 dp.
             let (w, t) = (36.0 * self.density, 4.0 * self.density);
@@ -1545,7 +1630,7 @@ impl Keyboard {
     }
 
     fn key_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.rects.iter().position(|kr| kr.hit.contains(x, y))
+        self.rects.iter().rposition(|kr| kr.hit.contains(x, y))
     }
 
     /// Одно касание одного пальца. `now` — время события в мс (uptime).
@@ -1562,7 +1647,7 @@ impl Keyboard {
         match action {
             TouchAction::Down => {
                 // Хвостик изменения размера: палец тянет его вверх или вниз, клавиши не нажимаются.
-                if self.resize_drag.is_none() {
+                if self.resizing && self.resize_drag.is_none() {
                     if let Some(hit) = self.tail_hit() {
                         if hit.contains(x, y) {
                             self.resize_drag = Some(ResizeDrag {
@@ -2183,6 +2268,15 @@ impl Keyboard {
                 fx.push(Effect::AiStyle(self.ai_style));
             }
             KeyKind::Stub => {}
+            KeyKind::FormatOpen => {
+                self.format_open = !self.format_open;
+                self.rebuild_rects();
+                fx.push(Effect::Format(0));
+            }
+            KeyKind::Format(bit) => {
+                self.typed.clear();
+                fx.push(Effect::Format(bit));
+            }
             KeyKind::WordsOpen => {
                 fx.push(Effect::OpenWords);
             }

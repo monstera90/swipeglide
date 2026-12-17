@@ -152,6 +152,9 @@ class SwipeGlideService : InputMethodService() {
         // поле: открытое меню настроек при этом не закрываем, чтобы режим можно было откатить сразу.
         val afterModeSwitch = SystemClock.uptimeMillis() - floatSwitchedAt < MODE_SWITCH_GRACE_MS
         if (restarting || afterModeSwitch) Native.restart(imeOptions) else Native.reset(imeOptions)
+        formatter.packageName = info?.packageName.orEmpty()
+        if (!restarting) formatter.mask = 0
+        Native.setFormat(formatter.mask)
         // Размер мог измениться, а хвостик изменения размера после сброса убран: высота окна другая.
         Native.setScale(Prefs.scale(this))
         keyboard?.onLayoutModeChanged()
@@ -251,9 +254,19 @@ class SwipeGlideService : InputMethodService() {
         )
     }
 
+    private val formatter = TextFormat()
+
+    // Вызывается из Rust: кнопка оформления; 0 — ряд открыт или закрыт.
+    fun onFormat(bit: Int) {
+        if (bit != 0) currentInputConnection?.let { formatter.toggle(it, bit) }
+        Native.setFormat(formatter.mask)
+        keyboard?.onLayoutModeChanged()
+        keyboard?.invalidate()
+    }
+
     // Вызывается из Rust.
     fun commit(text: String) {
-        currentInputConnection?.commitText(text, 1)
+        currentInputConnection?.let { formatter.commit(it, text) }
     }
 
     // Вызывается из Rust: ввод после свайп-слова. Пробел ставится, только если это слово
@@ -262,7 +275,7 @@ class SwipeGlideService : InputMethodService() {
         val connection = currentInputConnection ?: return
         val before = connection.getTextBeforeCursor(after.length, 0)
         val needSpace = before == null || before.toString() == after
-        connection.commitText(if (needSpace) " $text" else text, 1)
+        formatter.commit(connection, if (needSpace) " $text" else text)
     }
 
     // Вызывается из Rust: свайп-слово после текста, набранного не свайпом. Пробел нужен, если
@@ -270,8 +283,8 @@ class SwipeGlideService : InputMethodService() {
     fun commitGlide(text: String) {
         val connection = currentInputConnection ?: return
         val last = connection.getTextBeforeCursor(1, 0)?.lastOrNull()
-        val needSpace = last != null && (last.isLetterOrDigit() || last in ".,!?;:…)")
-        connection.commitText(if (needSpace) " $text" else text, 1)
+        val needSpace = last != null && (last.isLetterOrDigit() || last in ".,!?;:…)*_~\u0332")
+        formatter.commit(connection, if (needSpace) " $text" else text)
     }
 
     // Вызывается из Rust: Backspace сразу после свайпа. Слово убирается целиком вместе с пробелом,

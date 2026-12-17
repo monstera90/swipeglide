@@ -105,6 +105,10 @@ pub enum KeyKind {
     AiStyle,
     /// Дополнительный ряд: пока не занятая кнопка.
     Stub,
+    /// «Aa»: открыть или закрыть ряд кнопок оформления.
+    FormatOpen,
+    /// Кнопка оформления: бит 1 — жирный, 2 — курсив, 4 — подчёркнутый, 8 — зачёркнутый.
+    Format(u8),
     /// Карточка шаблона (номер по порядку, 0 — первый): касание вставляет текст шаблона,
     /// долгое нажатие открывает его редактор.
     TemplateItem(usize),
@@ -186,6 +190,7 @@ pub fn extra_row() -> Vec<Key> {
         // Значки этих двух кнопок рисует `icons` в пикселях (подписи нет).
         Key::new("", KeyKind::ClipOpen, 1.0),
         Key::new("", KeyKind::TemplateOpen, 1.0),
+        Key::new("Aa", KeyKind::FormatOpen, 1.0),
     ];
     row.resize(count - 3, Key::new("", KeyKind::Stub, 1.0));
     row.extend([
