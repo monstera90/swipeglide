@@ -1,4 +1,4 @@
-// Версия: 1.0 (15.12)
+// Версия: 1.1 (17.12)
 //! Значки кнопок меню настроек, нарисованные в пикселях (без шрифтов и картинок из ресурсов):
 //! шестерёнка «Настройки клавиатуры» в цветном «эмодзи»-стиле, как у палитры «🎨», и значок
 //! кнопки плавающего режима. Значок плавающего режима показывает, что выбрано: прикреплённая
@@ -222,6 +222,76 @@ pub fn update(size: usize, ink: u32) -> Vec<i32> {
     canvas.into_pixels()
 }
 
+/// Толщина линии простых контурных значков ряда ИИ-кнопок (половина, в долях размера).
+const LINE_HALF: f32 = 0.055;
+
+/// Расстояние до контура (линии толщиной `2 * half`) скруглённого прямоугольника.
+fn outline(x: f32, y: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32, half: f32) -> f32 {
+    sd_rrect(x, y, cx, cy, hw, hh, r).abs() - half
+}
+
+/// Расстояние до ближайшего из отрезков (в долях размера `s`), линия толщиной `2 * half`.
+fn lines(x: f32, y: f32, s: f32, segments: &[(f32, f32, f32, f32)], half: f32) -> f32 {
+    segments
+        .iter()
+        .map(|&(ax, ay, bx, by)| sd_segment(x, y, ax * s, ay * s, bx * s, by * s))
+        .fold(f32::MAX, f32::min)
+        - half
+}
+
+/// Кнопка «Буфер обмена»: планшет с зажимом сверху и двумя строками текста, цветом `ink`.
+pub fn clipboard(size: usize, ink: u32) -> Vec<i32> {
+    let s = size as f32;
+    let mut canvas = Canvas::new(size);
+    let half = LINE_HALF * s;
+    // Планшет — контур; зажим — закрашенная плашка, лежащая на верхнем крае.
+    canvas.fill(
+        |x, y| {
+            let board = outline(x, y, 0.5 * s, 0.56 * s, 0.28 * s, 0.34 * s, 0.07 * s, half);
+            let clip = sd_rrect(x, y, 0.5 * s, 0.22 * s, 0.14 * s, 0.075 * s, 0.035 * s);
+            let text = lines(
+                x,
+                y,
+                s,
+                &[(0.36, 0.50, 0.64, 0.50), (0.36, 0.68, 0.56, 0.68)],
+                half,
+            );
+            board.min(clip).min(text)
+        },
+        |_, _| ink,
+    );
+    canvas.into_pixels()
+}
+
+/// Кнопка «Частые фразы» (шаблоны): облачко с хвостиком и двумя строками текста, цветом `ink`.
+pub fn phrases(size: usize, ink: u32) -> Vec<i32> {
+    let s = size as f32;
+    let mut canvas = Canvas::new(size);
+    let half = LINE_HALF * s;
+    canvas.fill(
+        |x, y| {
+            let bubble = outline(x, y, 0.5 * s, 0.44 * s, 0.36 * s, 0.26 * s, 0.09 * s, half);
+            let tail = lines(
+                x,
+                y,
+                s,
+                &[(0.30, 0.68, 0.26, 0.88), (0.26, 0.88, 0.48, 0.70)],
+                half,
+            );
+            let text = lines(
+                x,
+                y,
+                s,
+                &[(0.30, 0.37, 0.70, 0.37), (0.30, 0.52, 0.56, 0.52)],
+                half,
+            );
+            bubble.min(tail).min(text)
+        },
+        |_, _| ink,
+    );
+    canvas.into_pixels()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +347,23 @@ mod tests {
         let low = (0.80 * n as f32) as usize;
         assert!(row(&docked, low));
         assert!(!row(&floating, low));
+    }
+
+    #[test]
+    fn clipboard_and_phrases_icons_use_only_the_ink_colour_and_leave_corners_empty() {
+        let n = 64;
+        for px in [clipboard(n, INK), phrases(n, INK)] {
+            assert_eq!(px.len(), n * n);
+            assert_eq!(alpha(px[0]), 0);
+            assert_eq!(alpha(px[n * n - 1]), 0);
+            assert!(px.iter().any(|p| alpha(*p) == 255));
+            for p in &px {
+                if alpha(*p) == 255 {
+                    assert_eq!((*p as u32) & 0x00FF_FFFF, 0x00FF_FFFF);
+                }
+            }
+        }
+        assert_ne!(clipboard(n, INK), phrases(n, INK));
+        assert!(clipboard(0, INK).is_empty() && phrases(0, INK).is_empty());
     }
 }

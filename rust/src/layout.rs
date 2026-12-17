@@ -1,4 +1,4 @@
-// Версия: 2.0 (17.12)
+// Версия: 2.1 (17.12)
 //! Раскладки клавиатуры.
 
 /// Язык раскладки. Код (`code`) общий с Kotlin: 0 — русский, 1 — English.
@@ -173,8 +173,9 @@ fn bottom_row(toggle_label: &str, toggle_kind: KeyKind) -> Vec<Key> {
 }
 
 /// Дополнительный ряд над клавиатурой: столько кнопок, сколько в верхнем ряду русской раскладки.
-/// Слева — экран нейросети, продолжение и исправление; справа — переписать, дописать задачу и стиль
-/// (она чуть шире: на ней название стиля). Новые функции занимают места заглушек.
+/// Слева — экран нейросети, продолжение, исправление и смайлики; следом буфер обмена и частые
+/// фразы (шаблоны); справа — переписать, дописать задачу и стиль (она чуть шире: на ней название
+/// стиля). Новые функции занимают места заглушек.
 pub fn extra_row() -> Vec<Key> {
     let count = letters_ru()[0].len();
     let mut row = vec![
@@ -182,6 +183,9 @@ pub fn extra_row() -> Vec<Key> {
         Key::new("→", KeyKind::AiContinue, 1.0),
         Key::new("✓", KeyKind::AiFix, 1.0),
         Key::new("🙂", KeyKind::AiEmoji, 1.0),
+        // Значки этих двух кнопок рисует `icons` в пикселях (подписи нет).
+        Key::new("", KeyKind::ClipOpen, 1.0),
+        Key::new("", KeyKind::TemplateOpen, 1.0),
     ];
     row.resize(count - 3, Key::new("", KeyKind::Stub, 1.0));
     row.extend([
@@ -190,6 +194,13 @@ pub fn extra_row() -> Vec<Key> {
         Key::new("Стиль", KeyKind::AiStyle, 1.4),
     ]);
     row
+}
+
+/// Второй дополнительный ряд на раскладке цифр и знаков (когда включён дополнительный ряд):
+/// столько заглушек, сколько кнопок в верхнем ряду с цифрами. Что на них будет — решит автор.
+pub fn symbols_extra_row() -> Vec<Key> {
+    let count = symbols()[0].len();
+    vec![Key::new("", KeyKind::Stub, 1.0); count]
 }
 
 /// Буквы выбранного языка. Четыре ряда; последний — служебный (символы, запятая, пробел, точка, Enter).
@@ -330,5 +341,35 @@ mod tests {
             assert_eq!(Lang::from_code(l.code()), l);
         }
         assert_eq!(Lang::from_code(99), Lang::Ru);
+    }
+
+    #[test]
+    fn extra_row_has_clip_and_templates_after_emoji_and_keeps_eleven_keys() {
+        let row = extra_row();
+        assert_eq!(row.len(), 11);
+        let pos = |kind: KeyKind| row.iter().position(|k| k.kind == kind).unwrap();
+        assert_eq!(pos(KeyKind::ClipOpen), pos(KeyKind::AiEmoji) + 1);
+        assert_eq!(pos(KeyKind::TemplateOpen), pos(KeyKind::ClipOpen) + 1);
+        assert!(pos(KeyKind::TemplateOpen) < pos(KeyKind::AiRewrite));
+        // Ни одна из прежних кнопок не потерялась.
+        for kind in [
+            KeyKind::AiOpen,
+            KeyKind::AiContinue,
+            KeyKind::AiFix,
+            KeyKind::AiRewrite,
+            KeyKind::AiTask,
+            KeyKind::AiStyle,
+        ] {
+            assert!(row.iter().any(|k| k.kind == kind), "нет {:?}", kind);
+        }
+    }
+
+    #[test]
+    fn symbols_extra_row_has_as_many_stubs_as_the_digit_row() {
+        let row = symbols_extra_row();
+        assert_eq!(row.len(), symbols()[0].len());
+        assert_eq!(row.len(), 10);
+        assert!(row.iter().all(|k| k.kind == KeyKind::Stub));
+        assert!((sum(&row) - 10.0).abs() < 1e-4);
     }
 }

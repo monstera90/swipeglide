@@ -1,4 +1,4 @@
-// Версия: 3.6 (17.12)
+// Версия: 3.7 (17.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -42,6 +42,12 @@
 //! Kotlin, он же рисует их содержимое поверх карточек; Rust знает только их число (`set_clip_count`)
 //! и места карточек (`clip_card`). Касание карточки — `Effect::ClipPaste`, долгое нажатие —
 //! `Effect::ClipDelete`, кнопка «🗑» слева над «←» — `Effect::ClipClear`. «←» закрывает панель.
+//!
+//! Дополнительный ряд (ряд ИИ-кнопок) несёт и кнопки буфера обмена и частых фраз (шаблонов): они
+//! стоят в нём сразу после «🙂» и нарисованы простыми контурными значками (`icons`). Нажатие
+//! открывает ту же панель, что и из меню, но «←» из неё возвращает прямо на клавиатуру
+//! (`panel_from_row`). Если ряд выключен, кнопки остаются в нижнем ряду меню, как раньше. На раскладке
+//! цифр и знаков под рядом ИИ-кнопок стоит ещё один такой ряд — десять заглушек (`symbols_extra_row`).
 //!
 //! Шаблоны: в нижнем ряду меню правее кнопки буфера стоит кнопка «📝». Она открывает панель
 //! шаблонов (`tmpl`) — такую же по виду, как буфер обмена: карточки в две колонки по пять рядов
@@ -390,6 +396,9 @@ pub struct Keyboard {
     clip_count: usize,
     /// В меню открыта панель шаблонов (вместо кнопок меню).
     tmpl: bool,
+    /// Буфер или шаблоны открыты кнопкой из ряда ИИ-кнопок, а не из меню: «←» закрывает панель
+    /// целиком и возвращает на клавиатуру.
+    panel_from_row: bool,
     /// Сколько шаблонов сейчас сохранено (0…`TEMPLATE_MAX`); сами тексты хранит Kotlin.
     tmpl_count: usize,
     /// Первый видимый ряд карточек панели шаблонов (в ряду две карточки).
@@ -474,6 +483,7 @@ impl Keyboard {
             clip: false,
             clip_count: 0,
             tmpl: false,
+            panel_from_row: false,
             tmpl_count: 0,
             tmpl_row: 0,
             tmpl_drag: None,
@@ -539,9 +549,14 @@ impl Keyboard {
         self.ai_style = style;
     }
 
-    /// Сколько рядов у клавиатуры вместе с дополнительным.
+    /// Есть ли над цифрами второй дополнительный ряд (раскладка знаков при включённом доп. ряде).
+    fn has_symbols_extra(&self) -> bool {
+        self.extra_row && self.symbols
+    }
+
+    /// Сколько рядов у клавиатуры вместе с дополнительными.
     fn row_count(&self) -> usize {
-        self.letters.len() + usize::from(self.extra_row)
+        self.letters.len() + usize::from(self.extra_row) + usize::from(self.has_symbols_extra())
     }
 
     /// Включить или выключить автоматический пробел после слова, введённого свайпом.
@@ -991,6 +1006,7 @@ impl Keyboard {
         self.palette = false;
         self.clip = false;
         self.tmpl = false;
+        self.panel_from_row = false;
         self.tmpl_row = 0;
         self.tmpl_drag = None;
         self.shift = Shift::Off;
@@ -1004,13 +1020,14 @@ impl Keyboard {
     pub fn restart(&mut self, ime_options: i32) {
         let (menu, palette, clip, tmpl, symbols) =
             (self.menu, self.palette, self.clip, self.tmpl, self.symbols);
-        let tmpl_row = self.tmpl_row;
+        let (tmpl_row, from_row) = (self.tmpl_row, self.panel_from_row);
         self.reset(ime_options);
         if menu {
             self.menu = true;
             self.palette = palette;
             self.clip = clip;
             self.tmpl = tmpl;
+            self.panel_from_row = from_row;
             self.tmpl_row = tmpl_row.min(self.tmpl_max_row());
             self.symbols = symbols;
             self.rebuild_rects();
@@ -1039,7 +1056,16 @@ impl Keyboard {
             } else {
                 Vec::new()
             };
-            let all = std::iter::once(&extra).chain(rows.iter()).filter(|row| !row.is_empty());
+            // На раскладке цифр под рядом ИИ-кнопок стоит ещё один такой ряд (заглушки).
+            let extra2 = if self.has_symbols_extra() {
+                layout::symbols_extra_row()
+            } else {
+                Vec::new()
+            };
+            let all = std::iter::once(&extra)
+                .chain(std::iter::once(&extra2))
+                .chain(rows.iter())
+                .filter(|row| !row.is_empty());
             for (r, row) in all.enumerate() {
                 let total: f32 = row.iter().map(|k| k.weight).sum();
                 let unit = kw / total;
@@ -1123,9 +1149,16 @@ impl Keyboard {
                 let (ox, _, kw) = self.board();
                 let side = self.row_height() - self.gap();
                 let first = ox + kw / 10.0 * MENU_BUTTON_UNITS + 12.0 * self.density;
-                // В ряду от четырёх («↕» нет в плавающем режиме) до пяти квадратных кнопок;
-                // на узком экране шаг сжимается, чтобы последняя («📖») не вылезла за край.
-                let count = if self.floating { 4.0 } else { 5.0 };
+                // Кнопки в ряду после «↕» («↕» нет в плавающем режиме): обновление, буфер обмена,
+                // шаблоны и слова. Когда включён ряд ИИ-кнопок, буфер и шаблоны живут в нём.
+                let mut tail: Vec<(&str, KeyKind)> = vec![("", KeyKind::UpdateOpen)];
+                if !self.extra_row {
+                    tail.push(("📋", KeyKind::ClipOpen));
+                    tail.push(("📝", KeyKind::TemplateOpen));
+                }
+                tail.push(("📖", KeyKind::WordsOpen));
+                // На узком экране шаг сжимается, чтобы последняя кнопка не вылезла за край.
+                let count = (tail.len() + usize::from(!self.floating)) as f32;
                 let step = (side + 12.0 * self.density)
                     .min((ox + kw - first - side) / (count - 1.0))
                     .max(side);
@@ -1134,13 +1167,9 @@ impl Keyboard {
                     left += step;
                 }
                 let row = self.row_count().saturating_sub(1);
-                out.push(self.menu_square_at(row, "", KeyKind::UpdateOpen, left));
-                // Буфер обмена: следующая квадратная кнопка в том же ряду.
-                out.push(self.menu_square_at(row, "📋", KeyKind::ClipOpen, left + step));
-                // Шаблоны сообщений: следом за буфером обмена.
-                out.push(self.menu_square_at(row, "📝", KeyKind::TemplateOpen, left + step * 2.0));
-                // Слова пользователя: следом за шаблонами.
-                out.push(self.menu_square_at(row, "📖", KeyKind::WordsOpen, left + step * 3.0));
+                for (i, (label, kind)) in tail.into_iter().enumerate() {
+                    out.push(self.menu_square_at(row, label, kind, left + step * i as f32));
+                }
             }
         }
         // Нижний ряд: «←» той же ширины, что «ABC» / «?123» (вес 1.5 из 10).
@@ -1325,6 +1354,9 @@ impl Keyboard {
             let frac = match kr.key.kind {
                 KeyKind::FloatToggle | KeyKind::SettingsOpen | KeyKind::UpdateOpen => 0.86,
                 KeyKind::Settings => 0.62,
+                // В ряду ИИ-кнопок значок помельче: кнопка там уже, чем квадрат меню. В меню те же
+                // кнопки подписаны эмодзи и значка не имеют.
+                KeyKind::ClipOpen | KeyKind::TemplateOpen if !self.menu => 0.58,
                 _ => continue,
             };
             let r = kr.rect;
@@ -1333,14 +1365,16 @@ impl Keyboard {
                 continue;
             }
             let n = size as usize;
-            let pixels = if kr.key.kind == KeyKind::UpdateOpen {
-                icons::update(n, palette.text)
-            } else if kr.key.kind == KeyKind::FloatToggle {
-                // Выбранная кнопка подсвечена цветом выделения, значок на ней белый.
-                let ink = if self.floating { COLOR_TEXT } else { palette.text };
-                icons::float_toggle(n, self.floating, ink)
-            } else {
-                icons::gear(n)
+            let pixels = match kr.key.kind {
+                KeyKind::UpdateOpen => icons::update(n, palette.text),
+                KeyKind::ClipOpen => icons::clipboard(n, palette.text),
+                KeyKind::TemplateOpen => icons::phrases(n, palette.text),
+                KeyKind::FloatToggle => {
+                    // Выбранная кнопка подсвечена цветом выделения, значок на ней белый.
+                    let ink = if self.floating { COLOR_TEXT } else { palette.text };
+                    icons::float_toggle(n, self.floating, ink)
+                }
+                _ => icons::gear(n),
             };
             out.push(PickerFrame {
                 left: (r.center_x() - size / 2.0).round(),
@@ -1814,7 +1848,13 @@ impl Keyboard {
                     let (_, idx) = self.pressed.remove(pos);
                     let kind = self.rects[idx].key.kind;
                     if kind != KeyKind::Backspace {
+                        let rows_before = self.row_count();
                         self.key_up(idx, fx);
+                        // Рядов стало больше или меньше (цифры ↔ буквы при включённом ряде ИИ-кнопок,
+                        // вставка из панели): окно клавиатуры другой высоты.
+                        if self.row_count() != rows_before {
+                            out.relayout = true;
+                        }
                     }
                     // Появился хвостик: окно клавиатуры стало выше.
                     if kind == KeyKind::ResizeOpen {
@@ -2120,11 +2160,17 @@ impl Keyboard {
                 self.rebuild_rects();
             }
             KeyKind::MenuBack => {
-                // Из палитры, буфера обмена и шаблонов — в меню, из меню — на раскладку знаков.
+                // Из палитры, буфера обмена и шаблонов — в меню, из меню — на раскладку знаков;
+                // из панели, открытой с ряда ИИ-кнопок, — сразу на клавиатуру.
                 if self.palette || self.clip || self.tmpl {
                     self.palette = false;
                     self.clip = false;
                     self.tmpl = false;
+                    // Панель открыта кнопкой из ряда ИИ-кнопок: меню тут не было, назад — на клавиатуру.
+                    if self.panel_from_row {
+                        self.panel_from_row = false;
+                        self.menu = false;
+                    }
                 } else {
                     self.menu = false;
                 }
@@ -2170,12 +2216,21 @@ impl Keyboard {
                 fx.push(Effect::OpenWords);
             }
             KeyKind::ClipOpen => {
+                // Меню не открыто: кнопка стоит в ряду ИИ-кнопок, панель встаёт поверх клавиатуры.
+                if !self.menu {
+                    self.menu = true;
+                    self.panel_from_row = true;
+                }
                 self.clip = true;
                 self.tmpl = false;
                 self.palette = false;
                 self.rebuild_rects();
             }
             KeyKind::TemplateOpen => {
+                if !self.menu {
+                    self.menu = true;
+                    self.panel_from_row = true;
+                }
                 self.tmpl = true;
                 self.tmpl_row = 0;
                 self.clip = false;
@@ -2191,6 +2246,7 @@ impl Keyboard {
                 self.space_after = None;
                 self.swiped = None;
                 self.menu = false;
+                self.panel_from_row = false;
                 self.tmpl = false;
                 self.symbols = false;
                 self.rebuild_rects();
@@ -2205,6 +2261,7 @@ impl Keyboard {
                 self.space_after = None;
                 self.swiped = None;
                 self.menu = false;
+                self.panel_from_row = false;
                 self.clip = false;
                 self.symbols = false;
                 self.rebuild_rects();
@@ -4222,5 +4279,206 @@ mod tests {
         assert!(k.clip_open() && k.clip_card(0).is_some());
         k.reset(0);
         assert!(!k.clip_open() && !k.menu_open());
+    }
+
+    // ----- Кнопки буфера и частых фраз в ряду ИИ-кнопок, второй ряд на раскладке цифр -----
+
+    fn kb_row() -> Keyboard {
+        let mut k = kb_lang(Lang::Ru);
+        k.set_extra_row(true);
+        k
+    }
+
+    fn stub_count(k: &Keyboard) -> usize {
+        k.rects.iter().filter(|r| r.key.kind == KeyKind::Stub).count()
+    }
+
+    fn touch_up(k: &mut Keyboard, label: &str) -> Outcome {
+        let (x, y) = center(k, label);
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y, 10, &mut fx)
+    }
+
+    #[test]
+    fn clip_and_template_buttons_sit_in_the_ai_row_as_label_less_icons() {
+        let k = kb_row();
+        let ai = rect_of(&k, KeyKind::AiOpen);
+        let emoji = rect_of(&k, KeyKind::AiEmoji);
+        let clip = rect_of(&k, KeyKind::ClipOpen);
+        let tmpl = rect_of(&k, KeyKind::TemplateOpen);
+        let rewrite = rect_of(&k, KeyKind::AiRewrite);
+        for r in [clip, tmpl] {
+            assert!((r.top - ai.top).abs() < 1e-3 && (r.bottom - ai.bottom).abs() < 1e-3);
+        }
+        assert!(clip.left >= emoji.right && tmpl.left >= clip.right && tmpl.right <= rewrite.left);
+        for kr in k
+            .rects
+            .iter()
+            .filter(|r| matches!(r.key.kind, KeyKind::ClipOpen | KeyKind::TemplateOpen))
+        {
+            assert!(kr.key.label.is_empty(), "значок рисует icons, подписи нет");
+        }
+        // На буквенной раскладке значков всего два: буфер и фразы.
+        assert_eq!(k.frame().icons.len(), 2);
+    }
+
+    #[test]
+    fn clip_button_in_the_ai_row_opens_the_panel_and_back_returns_to_the_keyboard() {
+        let mut k = kb_row();
+        k.set_clip_count(3);
+        let fx = tap_kind(&mut k, KeyKind::ClipOpen);
+        assert!(k.clip_open() && k.menu_open() && !k.tmpl_open());
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Commit(_) | Effect::SendKey(_))));
+        assert!(k.clip_card(0).is_some());
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::ClipClear));
+        assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::FloatToggle));
+        // «←» не ведёт в меню настроек, а закрывает всё сразу.
+        tap_kind(&mut k, KeyKind::MenuBack);
+        assert!(!k.menu_open() && !k.clip_open());
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::AiOpen));
+        assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::MenuBack));
+    }
+
+    #[test]
+    fn template_button_in_the_ai_row_opens_the_panel_and_back_returns_to_the_keyboard() {
+        let mut k = kb_row();
+        k.set_tmpl_count(4);
+        tap_kind(&mut k, KeyKind::TemplateOpen);
+        assert!(k.tmpl_open() && !k.clip_open());
+        assert!(k.tmpl_card(0).is_some());
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::TemplateAdd));
+        tap_kind(&mut k, KeyKind::MenuBack);
+        assert!(!k.menu_open() && !k.tmpl_open());
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::TemplateOpen));
+        // Панель, открытая из ряда, переживает restart и закрывается тем же «←».
+        tap_kind(&mut k, KeyKind::TemplateOpen);
+        k.restart(0);
+        assert!(k.tmpl_open());
+        tap_kind(&mut k, KeyKind::MenuBack);
+        assert!(!k.menu_open());
+    }
+
+    #[test]
+    fn pasting_from_a_panel_opened_in_the_ai_row_closes_it() {
+        let mut k = kb_row();
+        k.set_clip_count(2);
+        tap_kind(&mut k, KeyKind::ClipOpen);
+        let fx = tap_kind(&mut k, KeyKind::ClipItem(0));
+        assert!(fx.contains(&Effect::ClipPaste(0)));
+        assert!(!k.menu_open() && !k.clip_open());
+
+        k.set_tmpl_count(2);
+        tap_kind(&mut k, KeyKind::TemplateOpen);
+        let fx = tap_kind(&mut k, KeyKind::TemplateItem(1));
+        assert!(fx.contains(&Effect::TemplatePaste(1)));
+        assert!(!k.menu_open() && !k.tmpl_open());
+        // Закрытая панель не оставляет «←» от прошлого раза: меню настроек потом открывается как обычно.
+        tap(&mut k, "?123");
+        tap(&mut k, "⚙");
+        assert!(k.menu_open());
+        tap_kind(&mut k, KeyKind::MenuBack);
+        assert!(!k.menu_open());
+    }
+
+    #[test]
+    fn menu_drops_clip_and_templates_when_the_ai_row_has_them_but_keeps_them_otherwise() {
+        let mut k = kb_row();
+        open_menu(&mut k);
+        assert!(k.rects.iter().all(|r| {
+            !matches!(r.key.kind, KeyKind::ClipOpen | KeyKind::TemplateOpen)
+        }));
+        let update = rect_of(&k, KeyKind::UpdateOpen);
+        let words = rect_of(&k, KeyKind::WordsOpen);
+        assert!(words.left > update.right && (words.top - update.top).abs() < 1e-3);
+        assert!(words.right <= k.width);
+
+        // Ряд ИИ-кнопок выключен: кнопки не пропадают, они остаются в меню.
+        let mut k = kb();
+        open_menu(&mut k);
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::ClipOpen));
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::TemplateOpen));
+        // И «←» из панели, открытой в меню, по-прежнему ведёт в меню, а не на клавиатуру.
+        tap_kind(&mut k, KeyKind::ClipOpen);
+        tap_kind(&mut k, KeyKind::MenuBack);
+        assert!(k.menu_open() && !k.clip_open());
+    }
+
+    #[test]
+    fn digit_layout_gets_a_second_row_of_ten_stubs_above_the_digits() {
+        let mut k = kb_row();
+        let letters_stubs = stub_count(&k);
+        let low = k.height_px();
+
+        let out = touch_up(&mut k, "?123");
+        assert!(out.relayout, "рядов стало больше: окну нужна новая высота");
+        assert!(k.height_px() as f32 > low as f32 + 40.0);
+        assert_eq!(stub_count(&k), letters_stubs + 10);
+
+        let ai_top = rect_of(&k, KeyKind::AiOpen).top;
+        let second: Vec<Rect> = k
+            .rects
+            .iter()
+            .filter(|r| r.key.kind == KeyKind::Stub && r.rect.top > ai_top + 1.0)
+            .map(|r| r.rect)
+            .collect();
+        assert_eq!(second.len(), 10);
+        let digits: Vec<Rect> = "1234567890"
+            .chars()
+            .map(|c| {
+                k.rects
+                    .iter()
+                    .find(|r| r.key.label == c.to_string())
+                    .expect("цифры на месте")
+                    .rect
+            })
+            .collect();
+        for (stub, digit) in second.iter().zip(digits.iter()) {
+            // Заглушки встают ровно над цифрами и ниже ряда ИИ-кнопок.
+            assert!((stub.left - digit.left).abs() < 1e-3 && (stub.right - digit.right).abs() < 1e-3);
+            assert!(stub.bottom <= digit.top);
+            assert!((stub.top - second[0].top).abs() < 1e-3);
+        }
+        // Нажатие на заглушку ничего не вводит.
+        let (x, y) = (second[3].center_x(), second[3].center_y());
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        k.touch(TouchAction::Up, 1, x, y, 10, &mut fx);
+        assert!(fx.iter().all(|e| *e == Effect::Haptic));
+
+        // Обратно на буквы: заглушек опять только из ряда ИИ-кнопок, высота прежняя.
+        let out = touch_up(&mut k, "ABC");
+        assert!(out.relayout);
+        assert_eq!(k.height_px(), low);
+        assert_eq!(stub_count(&k), letters_stubs);
+    }
+
+    #[test]
+    fn no_second_row_on_digits_without_the_ai_row_and_no_relayout_for_it() {
+        let mut k = kb();
+        let low = k.height_px();
+        let out = touch_up(&mut k, "?123");
+        assert!(!out.relayout);
+        assert_eq!(k.height_px(), low);
+        assert_eq!(stub_count(&k), 0);
+    }
+
+    #[test]
+    fn pasting_on_the_digit_layout_returns_to_letters_and_asks_for_a_relayout() {
+        let mut k = kb_row();
+        k.set_clip_count(1);
+        touch_up(&mut k, "?123");
+        let low = k.height_px();
+        tap_kind(&mut k, KeyKind::ClipOpen);
+        let (x, y) = {
+            let kr = k.rects.iter().find(|r| r.key.kind == KeyKind::ClipItem(0)).unwrap();
+            (kr.hit.center_x(), kr.hit.center_y())
+        };
+        let mut fx = Vec::new();
+        k.touch(TouchAction::Down, 1, x, y, 0, &mut fx);
+        let out = k.touch(TouchAction::Up, 1, x, y, 10, &mut fx);
+        assert!(fx.contains(&Effect::ClipPaste(0)));
+        assert!(out.relayout);
+        assert!(k.height_px() < low);
     }
 }
