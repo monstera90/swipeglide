@@ -1,4 +1,4 @@
-// Версия: 3.5 (17.12)
+// Версия: 3.6 (17.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -284,6 +284,8 @@ pub enum Effect {
     AiRewrite,
     /// Кнопка «✍»: отдать нейросети весь текст поля и дописать задачу.
     AiTask,
+    /// Кнопка «🙂»: расставить смайлики в выделении или во всём тексте поля.
+    AiEmoji,
     /// Стиль переключили кнопкой ряда (код — как в Prefs.aiStyle): Android сохраняет выбор.
     AiStyle(i32),
 }
@@ -1455,6 +1457,7 @@ impl Keyboard {
                         | KeyKind::AiFix
                         | KeyKind::AiRewrite
                         | KeyKind::AiTask
+                        | KeyKind::AiEmoji
                         | KeyKind::AiStyle
                         | KeyKind::Stub
                         | KeyKind::TemplateItem(_)
@@ -2136,7 +2139,11 @@ impl Keyboard {
             KeyKind::AiOpen => {
                 fx.push(Effect::OpenAi);
             }
-            KeyKind::AiContinue | KeyKind::AiFix | KeyKind::AiRewrite | KeyKind::AiTask => {
+            KeyKind::AiContinue
+            | KeyKind::AiFix
+            | KeyKind::AiRewrite
+            | KeyKind::AiTask
+            | KeyKind::AiEmoji => {
                 // Текст сейчас изменит нейросеть: набранное и свайп-слово забываем.
                 self.typed.clear();
                 self.swiped = None;
@@ -2145,6 +2152,7 @@ impl Keyboard {
                     KeyKind::AiFix => Effect::AiFix,
                     KeyKind::AiRewrite => Effect::AiRewrite,
                     KeyKind::AiTask => Effect::AiTask,
+                    KeyKind::AiEmoji => Effect::AiEmoji,
                     _ => Effect::AiContinue,
                 });
             }
@@ -2635,6 +2643,7 @@ mod tests {
         assert!(tap_kind(&mut k, KeyKind::AiTask).contains(&Effect::AiTask));
         assert!(tap_kind(&mut k, KeyKind::AiContinue).contains(&Effect::AiContinue));
         assert!(tap_kind(&mut k, KeyKind::AiFix).contains(&Effect::AiFix));
+        assert!(tap_kind(&mut k, KeyKind::AiEmoji).contains(&Effect::AiEmoji));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 4.2 (17.12)
+// Версия: 4.3 (17.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -28,7 +28,7 @@ import android.view.inputmethod.InputContentInfo
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
  * [wordBeforeCursor], [onUserWordsChanged],
  * [onFloatingChanged], [onFloatMoved], [openSettings], [openWords], [checkForUpdate], [onColorChanged], [onScaleChanged],
- * [onAiFix], [onAiContinue], [onAiRewrite], [onAiTask], [onAiStyle], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
+ * [onAiFix], [onAiContinue], [onAiRewrite], [onAiTask], [onAiEmoji], [onAiStyle], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit] и [onTemplateAdd].
  *
  * Буфер обмена (кнопка «📋» в меню): сервис следит за системным буфером и запоминает последние 10 записей —
  * текст и картинки ([clipboard]); панель с карточками рисуют Rust и [ClipboardPanel].
@@ -622,6 +622,37 @@ class SwipeGlideService : InputMethodService() {
         }
     }
 
+    /** Кнопка «🙂» (вызывается из Rust): расставить смайлики в выделении или во всём тексте поля. */
+    fun onAiEmoji() {
+        if (!aiReady()) return
+        val connection = currentInputConnection ?: return
+        val selected = connection.getSelectedText(0)?.toString().orEmpty()
+        val fromSelection = selected.isNotEmpty()
+        val original = if (fromSelection) selected else readField(connection, AI_REWRITE_CHARS).text
+        if (original.isBlank()) {
+            showToast("Сначала напишите текст.", long = false)
+            return
+        }
+        if (original.length > AI_REWRITE_CHARS) {
+            showToast("Слишком длинный текст: выделите не больше $AI_REWRITE_CHARS символов.")
+            return
+        }
+        val session = inputSession
+        showToast(if (AiFixer.loaded) "Подбираю смайлики…" else "Загружаю модель…")
+        AiFixer.addEmoji(applicationContext, original, Prefs.aiStyle(this)) { result ->
+            val value = result.getOrElse {
+                showToast("Нейросеть не сработала: ${it.message ?: it.javaClass.simpleName}")
+                return@addEmoji
+            }
+            if (value == original) {
+                showToast("Смайлики добавлять некуда.", long = false)
+                return@addEmoji
+            }
+            if (fromSelection) replaceText(session, original, value, true, "Смайлики расставлены")
+            else replaceAll(session, original, value, "Смайлики расставлены")
+        }
+    }
+
     // Весь текст поля: до курсора, выделение и после курсора. [end] — позиция конца текста в поле.
     private class Field(val text: String, val end: Int)
 
@@ -650,7 +681,7 @@ class SwipeGlideService : InputMethodService() {
     }
 
     // Замена всего текста поля; прежний вариант — в буфер клавиатуры.
-    private fun replaceAll(session: Int, original: String, value: String) {
+    private fun replaceAll(session: Int, original: String, value: String, verb: String = "Переписано") {
         val connection = moveToEnd(session, original)
         if (connection == null) {
             showToast("Текст изменился — замена не вставлена.")
@@ -661,7 +692,7 @@ class SwipeGlideService : InputMethodService() {
         connection.deleteSurroundingText(original.length, 0)
         connection.commitText(value, 1)
         connection.endBatchEdit()
-        showToast("Переписано. Прежний текст — в буфере 📋.", long = false)
+        showToast("$verb. Прежний текст — в буфере 📋.", long = false)
     }
 
     // Общие проверки перед обращением к нейросети.

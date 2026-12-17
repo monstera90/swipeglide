@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.3 (17.12)
+// Версия: 2.4 (17.12)
 
 import android.app.Activity
 import android.content.Intent
@@ -46,7 +46,7 @@ class AiModelActivity : Activity() {
         }
         header("Нейросеть", 26f)
         note("Кнопки дополнительного ряда: «AI» — этот экран, «→» — продолжить предложение, «✓» — исправить " +
-            "ошибки в выделенном или последнем предложении, «↻» — переписать выделенное или весь текст в текущем " +
+            "ошибки в выделенном или последнем предложении, «🙂» — расставить смайлики, «↻» — переписать выделенное или весь текст в текущем " +
             "стиле, «✍» — дописать задачу, крайняя справа — стиль. Всё считается на устройстве.")
         column.addView(CheckBox(this).apply {
             text = "Дополнительный ряд кнопок клавиатуры (без него AI-функции недоступны)"
@@ -105,7 +105,7 @@ class AiModelActivity : Activity() {
 
         header("Попробовать")
         column.addView(EditText(this).apply {
-            hint = "Напишите здесь и нажмите «→», «✓», «↻» или «✍»"
+            hint = "Напишите здесь и нажмите «→», «✓», «🙂», «↻» или «✍»"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             minLines = 3

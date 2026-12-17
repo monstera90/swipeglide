@@ -1,4 +1,4 @@
-// Версия: 1.9 (17.12)
+// Версия: 2.0 (17.12)
 //! Раскладки клавиатуры.
 
 /// Язык раскладки. Код (`code`) общий с Kotlin: 0 — русский, 1 — English.
@@ -99,6 +99,8 @@ pub enum KeyKind {
     AiRewrite,
     /// Дополнительный ряд: дописать задачу — добавить по существу к тексту всего поля.
     AiTask,
+    /// Кнопка «🙂»: расставить смайлики в тексте поля.
+    AiEmoji,
     /// Дополнительный ряд: переключить стиль нейросети по кругу.
     AiStyle,
     /// Дополнительный ряд: пока не занятая кнопка.
@@ -179,6 +181,7 @@ pub fn extra_row() -> Vec<Key> {
         Key::new("AI", KeyKind::AiOpen, 1.0),
         Key::new("→", KeyKind::AiContinue, 1.0),
         Key::new("✓", KeyKind::AiFix, 1.0),
+        Key::new("🙂", KeyKind::AiEmoji, 1.0),
     ];
     row.resize(count - 3, Key::new("", KeyKind::Stub, 1.0));
     row.extend([

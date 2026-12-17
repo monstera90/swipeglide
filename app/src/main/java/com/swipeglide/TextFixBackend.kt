@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.1 (17.12)
+// Версия: 2.2 (17.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -24,6 +24,9 @@ interface TextFixBackend : AutoCloseable {
 
     /** Дополнение к задаче [text]: только новые предложения; блокирующий вызов. */
     fun extendTask(text: String): String
+
+    /** Смайлики для пронумерованных предложений: ответ строками «номер: смайлик»; блокирующий вызов. */
+    fun emoji(numbered: String, style: Int): String
 }
 
 /** Локальная модель .litertlm на LiteRT-LM. Конструктор загружает её в память. */
@@ -83,6 +86,13 @@ class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBa
         "Задача: $text\nДополнение:",
         SamplerConfig(topK = 40, topP = 0.9, temperature = 0.5),
     )
+
+    override fun emoji(numbered: String, style: Int): String {
+        // Список разрешённых добавляется кодом: правка промпта не разойдётся с фильтром ответа.
+        val instruction = Prompts.get(context, "emoji") + "\n" + Prompts.get(context, "emoji_$style") +
+            "\nРазрешены только эти смайлики: ${Emoji.allowed(style).joinToString(" ")}"
+        return ask(instruction, "$numbered\nОтвет:", SamplerConfig(topK = 20, topP = 0.9, temperature = 0.3))
+    }
 
     /** Разметка реплик модели; нужна, чтобы собрать запрос вручную. */
     private class Turns(val start: String, val end: String)

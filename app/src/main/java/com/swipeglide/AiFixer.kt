@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.4 (17.12)
+// Версия: 1.5 (17.12)
 
 import android.content.Context
 import android.os.Handler
@@ -41,6 +41,14 @@ object AiFixer {
     /** Дополнение к задаче [text]: только добавляемая часть, с разделителем в начале. */
     fun extendTask(context: Context, text: String, done: (Result<String>) -> Unit) =
         run(context, { Continuation.addition(text, it.extendTask(text.trim())) }, done)
+
+    /** [text] со смайликами по смыслу и стилю [style]; сами слова не меняются. */
+    fun addEmoji(context: Context, text: String, style: Int, done: (Result<String>) -> Unit) =
+        run(context, { model ->
+            val places = Emoji.places(text)
+            if (places.isEmpty()) text
+            else Emoji.insert(text, places, model.emoji(Emoji.numbered(places), style), style)
+        }, done)
 
     private fun run(context: Context, job: (TextFixBackend) -> String, done: (Result<String>) -> Unit) {
         busy = true
