@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.10 (18.12)
+// Версия: 2.11 (18.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -99,6 +99,8 @@ class AiModelActivity : Activity() {
                 AiStyles.Option("GPU", "Быстрее, но работает не на всех устройствах."),
                 AiStyles.Option("NPU", "Нейропроцессор MediaTek (например, POCO X6 Pro): экономит заряд и греет меньше. " +
                     "Нужна модель .litertlm, скомпилированная заранее под ваш SoC; обычная Gemma не подойдёт."),
+                AiStyles.Option("Автоматически выбирать между CPU/GPU", "Первый запрос обрабатывается на CPU, поскольку GPU дольше " +
+                    "загружается. Последующие запросы обрабатываются на GPU."),
             ),
             Prefs.aiBackend(this),
         ) {
@@ -129,7 +131,7 @@ class AiModelActivity : Activity() {
     }
 
     /**
-     * Выбор времени в памяти. Пока включён GPU или NPU, «1 мин» недоступна, а выбор хранится отдельно от CPU:
+     * Выбор времени в памяти. Пока включён GPU, NPU или авто, «1 мин» недоступна, а выбор хранится отдельно от CPU:
      * при возврате на CPU показывается то, что было выбрано на нём.
      */
     private fun buildIdle() {
@@ -214,6 +216,9 @@ class AiModelActivity : Activity() {
         val label = if (mode == 2) "NPU" else "GPU"
         val state = when {
             mode == 0 -> ""
+            mode == Prefs.AI_BACKEND_AUTO && status == "ok" -> "GPU работает."
+            mode == Prefs.AI_BACKEND_AUTO && status.isEmpty() ->
+                "Авто: первый запрос посчитается на CPU, GPU загрузится в фоне."
             status == "ok" -> "$label работает."
             status.isEmpty() -> "$label включён: проверится при первом запросе к модели."
             else -> "$status\nСчитаю на CPU."

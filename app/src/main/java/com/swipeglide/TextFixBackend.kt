@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.7 (18.12)
+// Версия: 2.8 (18.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -32,8 +32,18 @@ interface TextFixBackend : AutoCloseable {
 /** Ответ на «✍»; [continued] — модель дописывала сам текст автора, а не отвечала отдельной репликой. */
 class TaskReply(val text: String, val continued: Boolean)
 
-/** Локальная модель .litertlm на LiteRT-LM. Конструктор загружает её в память. */
-class LiteRtBackend(private val context: Context, modelPath: String, allowAccel: Boolean = true) : TextFixBackend {
+/**
+ * Локальная модель .litertlm на LiteRT-LM. Конструктор загружает её в память.
+ * [mode] — где считать (как у [Prefs.aiBackend]); «авто» здесь равно CPU: GPU для него поднимает [AiFixer] отдельным движком.
+ * [fallback] = false: если GPU или NPU не завёлся, бросить ошибку, а не поднимать запасной движок на CPU.
+ */
+class LiteRtBackend(
+    private val context: Context,
+    modelPath: String,
+    allowAccel: Boolean = true,
+    mode: Int = Prefs.aiBackend(context),
+    private val fallback: Boolean = true,
+) : TextFixBackend {
 
     /** На чём модель действительно считается: 0 — CPU (в том числе после отката), 1 — GPU, 2 — NPU. */
     var accelerator = 0
@@ -44,7 +54,7 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowAccel:
 
     private val engine: Engine = run {
         val cache = context.cacheDir.path
-        when (if (allowAccel) Prefs.aiBackend(context) else 0) {
+        when (if (allowAccel) mode else 0) {
             1 -> startAccelerated(1, "GPU", modelPath, cache) { Backend.GPU() }
             2 -> startAccelerated(2, "NPU", modelPath, cache) {
                 // Библиотеки NPU приложение везёт с собой (litert-npu-runtime-mediatek), движок ищет их в этой папке.
@@ -77,6 +87,7 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowAccel:
             }
         }
         Prefs.setAiAccelStatus(context, "$label не запустился: $failure")
+        if (!fallback) error("$label не запустился: $failure")
         return try {
             start(path, Backend.CPU(), cache)
         } catch (e: Throwable) {

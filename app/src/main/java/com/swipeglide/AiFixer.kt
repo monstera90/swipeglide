@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.10 (18.12)
+// Версия: 1.11 (18.12)
 
 import android.content.Context
 import android.os.Handler
@@ -11,15 +11,28 @@ import java.util.concurrent.TimeUnit
 /**
  * Ленивая загрузка модели и выгрузка после простоя (время задаётся в настройках). Вся работа с моделью идёт в одном
  * фоновом потоке; [fix], [unload] и [busy] используются только из главного.
+ *
+ * Режим «авто» ([Prefs.AI_BACKEND_AUTO]): первый запрос считается на CPU, потому что он грузится быстро, а GPU тем
+ * временем грузится в фоне отдельным движком. Когда GPU готов, он заменяет CPU-движок (тот закрывается, память не
+ * держится вдвойне), и следующие запросы считаются на GPU. Подмена идёт в рабочем потоке между запросами, а не посреди
+ * расчёта. Если GPU не завёлся, остаёмся на CPU и больше его не пробуем, пока пользователь не сменит режим.
  */
 object AiFixer {
     private val worker = Executors.newSingleThreadScheduledExecutor()
     private val main = Handler(Looper.getMainLooper())
 
+    // Отдельный поток для фоновой загрузки GPU: рабочий занят запросом на CPU.
+    private val loader = Executors.newSingleThreadExecutor()
+
     // Только в потоке worker (loaded читается и из главного).
     private var backend: TextFixBackend? = null
     private var loadedPath: String? = null
     private var idle: ScheduledFuture<*>? = null
+    private var gpuLoading = false
+
+    // Растёт при каждой выгрузке: фоновая загрузка GPU, начатая до неё, видит чужое число и выбрасывает свой результат.
+    @Volatile
+    private var generation = 0
 
     @Volatile
     var loaded = false
@@ -68,6 +81,10 @@ object AiFixer {
                     loadedPath = path
                     loaded = true
                 }
+                // Авто: пока модель считает на CPU, GPU грузим в фоне; уже на GPU — ничего не делаем.
+                if (Prefs.aiBackend(context) == Prefs.AI_BACKEND_AUTO && (model as? LiteRtBackend)?.accelerated != true) {
+                    loadGpuInBackground(context, path)
+                }
                 try {
                     job(model).also { if (model is LiteRtBackend && model.accelerated) Prefs.setAiAccelStatus(context, "ok") }
                 } catch (e: Throwable) {
@@ -95,6 +112,35 @@ object AiFixer {
         }
     }
 
+    /**
+     * Поднять GPU-движок в фоне и поставить его вместо CPU-движка. Вызывается из рабочего потока. Не пробуем, если GPU
+     * уже не завёлся или не посчитал (статус хранит причину до смены режима в настройках).
+     */
+    private fun loadGpuInBackground(context: Context, path: String) {
+        if (gpuLoading) return
+        val status = Prefs.aiAccelStatus(context)
+        if (status.isNotEmpty() && status != "ok") return
+        gpuLoading = true
+        val started = generation
+        loader.execute {
+            // fallback = false: если GPU не завёлся, второй CPU-движок рядом с первым не нужен.
+            val gpu = if (started != generation) null else runCatching {
+                LiteRtBackend(context, path, mode = 1, fallback = false)
+            }.getOrNull()
+            worker.execute {
+                gpuLoading = false
+                if (gpu == null) return@execute
+                // Пока грузилось, модель выгрузили, сменили или переключили режим: готовый движок не нужен.
+                if (started != generation || loadedPath != path || Prefs.aiBackend(context) != Prefs.AI_BACKEND_AUTO || !gpu.accelerated) {
+                    runCatching { gpu.close() }
+                    return@execute
+                }
+                runCatching { backend?.close() }
+                backend = gpu
+            }
+        }
+    }
+
     /** Выгрузить модель сейчас (сменили файл или настройки, закрывается клавиатура). */
     fun unload() {
         worker.execute {
@@ -104,6 +150,7 @@ object AiFixer {
     }
 
     private fun close() {
+        generation++
         runCatching { backend?.close() }
         backend = null
         loadedPath = null

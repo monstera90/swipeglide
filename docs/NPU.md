@@ -11,7 +11,7 @@ POCO X6 Pro — это MediaTek Dimensity 8300 Ultra (в системе SoC на
 
 Модели считает LiteRT-LM (`Engine`). Он умеет три вычислителя: `Backend.CPU()`, `Backend.GPU()` и
 `Backend.NPU(nativeLibraryDir = …)`. На экране «Нейросеть» → «Где считать» выбирается один из трёх
-(`Prefs.aiBackend`: 0 — CPU, 1 — GPU, 2 — NPU). Прежняя галочка «Считать на GPU» читается как значение 1.
+(`Prefs.aiBackend`: 0 — CPU, 1 — GPU, 2 — NPU, 3 — авто: первый запрос на CPU, GPU грузится в фоне и считает дальше). Прежняя галочка «Считать на GPU» читается как значение 1.
 
 Для NPU нужны три вещи:
 
