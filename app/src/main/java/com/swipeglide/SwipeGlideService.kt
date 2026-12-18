@@ -34,7 +34,7 @@ import android.view.inputmethod.InputContentInfo
  * текст и картинки ([clipboard]); панель с карточками рисуют Rust и [ClipboardPanel].
  *
  * Шаблоны сообщений (кнопка «📝» в меню): свои тексты пользователя ([templates]), которые вставляются
- * одним нажатием; добавляются и правятся в [TemplateEditorActivity].
+ * одним нажатием; добавляются и правятся прямо в меню над клавиатурой ([PanelOverlay]), без отдельного экрана.
  *
  * Содержимое буфера обмена и шаблонов показывает [panels] — меню над клавиатурой в правой половине экрана.
  */
@@ -48,7 +48,7 @@ class SwipeGlideService : InputMethodService() {
     // Все всплывающие сообщения клавиатуры — плашка вверху экрана, которую рисуем сами (см. TopToast).
     private val topToast by lazy { TopToast(this) }
 
-    private fun showToast(text: String, long: Boolean = true) = topToast.show(keyboard, text, long)
+    fun showToast(text: String, long: Boolean = true) = topToast.show(keyboard, text, long)
 
     // Проверка обновлений по кнопке в меню: итог каждого шага показывается всплывающим сообщением.
     private val updater by lazy {
@@ -63,6 +63,19 @@ class SwipeGlideService : InputMethodService() {
 
     /** Меню шаблонов и буфера обмена над клавиатурой (см. PanelOverlay). */
     val panels: PanelOverlay by lazy { PanelOverlay(this) }
+
+    /**
+     * Пока в меню правится шаблон, всё набранное уходит в его поле ([PanelOverlay.inputConnection]),
+     * а не в приложение; потом — снова настоящее поле ввода.
+     */
+    override fun getCurrentInputConnection(): InputConnection? =
+        panels.inputConnection ?: super.getCurrentInputConnection()
+
+    /** Шаблоны изменились (правка в меню): Rust узнаёт их число, клавиатура перерисовывается. */
+    fun templatesChanged() {
+        Native.setTmplCount(templates.size())
+        keyboard?.invalidate()
+    }
 
     private val clipManager by lazy { getSystemService(ClipboardManager::class.java) }
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -452,25 +465,14 @@ class SwipeGlideService : InputMethodService() {
         currentInputConnection?.commitText(text, 1)
     }
 
-    /** Долгое нажатие на карточку шаблона: открываем редактор шаблона №n (правка или удаление). */
+    /** Долгое нажатие на карточку шаблона №n: поле правки раскрывается прямо в меню. */
     fun onTemplateEdit(n: Int) {
-        openTemplateEditor(n)
+        panels.startTemplateEdit(n)
     }
 
-    /** Кнопка «＋» в панели шаблонов: открываем редактор нового шаблона. */
+    /** «Новый шаблон»: на месте кнопки в меню появляется поле ввода. */
     fun onTemplateAdd() {
-        if (templates.size() >= TemplateStore.MAX) {
-            showToast("Уже ${TemplateStore.MAX} шаблонов. Удалите ненужный: удержите его карточку.")
-            return
-        }
-        openTemplateEditor(-1)
-    }
-
-    private fun openTemplateEditor(index: Int) {
-        val intent = Intent(this, TemplateEditorActivity::class.java)
-            .putExtra(TemplateEditorActivity.EXTRA_INDEX, index)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { startActivity(intent) }
+        panels.startTemplateEdit(-1)
     }
 
     /**

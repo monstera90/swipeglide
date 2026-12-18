@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.6 (17.12)
+// Версия: 1.7 (18.12)
 
 import android.content.Context
 import android.graphics.Canvas
@@ -18,6 +18,9 @@ class KeyboardView(context: Context, private val service: SwipeGlideService) : V
 
     // Содержимое карточек буфера обмена и шаблонов рисуется поверх того, что нарисовал Rust.
     private val clipPanel = ClipboardPanel(context)
+
+    // Какое меню (буфер / шаблоны) было открыто в момент нажатия: повторное нажатие на ту же кнопку его прячет.
+    private var panelAtDown: PanelOverlay.Kind? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -140,8 +143,11 @@ class KeyboardView(context: Context, private val service: SwipeGlideService) : V
         var flags = 0
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                // Любое касание клавиатуры закрывает меню шаблонов / буфера над ней.
-                service.panels.close()
+                // Любое касание клавиатуры закрывает меню шаблонов / буфера над ней (кроме правки шаблона:
+                // тогда клавиатура набирает текст в поле меню). Что было открыто, запоминаем: если нажата
+                // кнопка того же меню, оно должно спрятаться, а не открыться заново.
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) panelAtDown = service.panels.shownKind
+                service.panels.onKeyboardTouch()
                 val i = e.actionIndex
                 flags = Native.touch(0, e.getPointerId(i), e.getX(i), e.getY(i), t)
             }
@@ -167,9 +173,15 @@ class KeyboardView(context: Context, private val service: SwipeGlideService) : V
             if (panel != null) {
                 Native.closePanels()
                 flags = flags or 1
-                service.panels.show(this, panel)
+                if (panel == panelAtDown) {
+                    // Повторное нажатие на ту же кнопку: меню прячется (кнопка при этом не подсвечивается).
+                    service.panels.close()
+                } else {
+                    service.panels.show(this, panel)
+                }
             }
         }
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) panelAtDown = null
         if ((flags and 1) != 0) invalidate()
         if ((flags and 2) != 0) {
             removeCallbacks(ticker)
