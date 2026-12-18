@@ -1,13 +1,13 @@
-// Версия: 2.1 (18.12)
+// Версия: 3.0 (18.12)
 //! Значки кнопок меню настроек, нарисованные в пикселях (без шрифтов и картинок из ресурсов):
 //! шестерёнка «Настройки клавиатуры» в цветном «эмодзи»-стиле, кнопка плавающего режима и тонкие
-//! контурные значки остальных кнопок (палитра, слова, буфер обмена, фразы, смайлики, обновление).
+//! контурные значки остальных кнопок (кисточка, слова, буфер обмена, фразы, смайлики, обновление).
 //! Значок плавающего режима один на оба состояния — приподнятая над краем узкая клавиатура с
 //! ручкой сверху; включён режим или нет, видно по подсветке кнопки, а не по картинке.
 //! Каждая функция возвращает квадрат `size`×`size` пикселей ARGB (не премультиплицированных,
 //! по строкам); край сглаживается по расстоянию до контура. От Android не зависит.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
 /// Зубцов у шестерёнки.
 const GEAR_TEETH: u32 = 8;
@@ -309,23 +309,44 @@ pub fn smile(size: usize, ink: u32) -> Vec<i32> {
     canvas.into_pixels()
 }
 
-/// Кнопка «Цвет клавиатуры»: палитра художника — овал с отверстием под большой палец и четырьмя
-/// пятнами краски, тонким контуром цветом `ink`.
-pub fn palette(size: usize, ink: u32) -> Vec<i32> {
+/// Расстояние до «неравной капсулы» с вертикальной осью: круг радиуса `r1` в начале координат и круг
+/// радиуса `r2` в точке (0, `h`), соединённые общими касательными. `x` — поперёк оси, `y` — вдоль неё.
+/// Нужна `|r1 - r2| < h`.
+fn sd_tapered(x: f32, y: f32, r1: f32, r2: f32, h: f32) -> f32 {
+    let x = x.abs();
+    let b = (r1 - r2) / h;
+    let a = (1.0 - b * b).sqrt();
+    let k = -b * x + a * y;
+    if k < 0.0 {
+        x.hypot(y) - r1
+    } else if k > a * h {
+        x.hypot(y - h) - r2
+    } else {
+        a * x + b * y - r1
+    }
+}
+
+/// Кнопка «Цвет клавиатуры»: кисточка по диагонали, кончиком вниз-влево, цветом `ink`. Ручка суживается
+/// к концу и нарисована контуром, обойма — контуром, щетина — закрашена: пузатая у обоймы и острая на конце.
+pub fn brush(size: usize, ink: u32) -> Vec<i32> {
     let s = size as f32;
     let mut canvas = Canvas::new(size);
     let half = LINE_HALF * s;
     canvas.fill(
         |x, y| {
-            let body = outline(x, y, 0.5 * s, 0.5 * s, 0.39 * s, 0.33 * s, 0.30 * s, half);
-            // Отверстие под палец — кольцо; пятна краски — закрашенные точки чуть толще линии.
-            let thumb = ((x - 0.64 * s).hypot(y - 0.62 * s) - 0.065 * s).abs() - half;
-            let dot = |cx: f32, cy: f32| (x - cx * s).hypot(y - cy * s) - half * 1.45;
-            let paint = dot(0.27, 0.50)
-                .min(dot(0.37, 0.35))
-                .min(dot(0.53, 0.31))
-                .min(dot(0.69, 0.37));
-            body.min(thumb).min(paint)
+            // Оси кисточки: `u` — вдоль неё от обоймы к кончику (вниз-влево), `v` — поперёк.
+            // Начало — центр значка; поворот сохраняет расстояния, так что контуры остаются честными.
+            let (dx, dy) = (x - 0.5 * s, y - 0.5 * s);
+            let u = (dy - dx) * FRAC_1_SQRT_2;
+            let v = (dx + dy) * FRAC_1_SQRT_2;
+            // Ручка: от обоймы (u = 0) в сторону -u, сужается; у обоймы срезана по прямой.
+            let handle = sd_tapered(v, -u, 0.070 * s, 0.050 * s, 0.41 * s).max(u).abs() - half;
+            let ferrule = outline(u, v, 0.07 * s, 0.0, 0.07 * s, 0.085 * s, 0.02 * s, half);
+            // Щетина: два звена — расширение до «пуза» и сужение до острия; сверху срезана по краю обоймы.
+            let belly = sd_tapered(v, u - 0.14 * s, 0.082 * s, 0.112 * s, 0.13 * s);
+            let point = sd_tapered(v, u - 0.27 * s, 0.112 * s, 0.012 * s, 0.21 * s);
+            let bristles = belly.min(point).max(0.14 * s - u);
+            handle.min(ferrule).min(bristles)
         },
         |_, _| ink,
     );
@@ -447,7 +468,7 @@ mod tests {
     #[test]
     fn outline_icons_use_only_the_ink_colour_and_leave_corners_empty() {
         let n = 64;
-        for px in [clipboard(n, INK), phrases(n, INK), palette(n, INK), book(n, INK)] {
+        for px in [clipboard(n, INK), phrases(n, INK), brush(n, INK), book(n, INK)] {
             assert_eq!(px.len(), n * n);
             assert_eq!(alpha(px[0]), 0);
             assert_eq!(alpha(px[n * n - 1]), 0);
@@ -459,19 +480,22 @@ mod tests {
             }
         }
         assert_ne!(clipboard(n, INK), phrases(n, INK));
-        assert_ne!(palette(n, INK), book(n, INK));
+        assert_ne!(brush(n, INK), book(n, INK));
         assert!(clipboard(0, INK).is_empty() && phrases(0, INK).is_empty());
-        assert!(palette(0, INK).is_empty() && book(0, INK).is_empty());
+        assert!(brush(0, INK).is_empty() && book(0, INK).is_empty());
     }
 
     #[test]
-    fn palette_has_paint_dots_and_a_thumb_hole_and_book_has_a_spine() {
+    fn brush_has_solid_bristles_hollow_handle_and_ferrule_and_book_has_a_spine() {
         let n = 64;
         let at = |px: &Vec<i32>, fx: f32, fy: f32| alpha(px[(fy * n as f32) as usize * n + (fx * n as f32) as usize]);
-        let pal = palette(n, INK);
-        assert_eq!(at(&pal, 0.27, 0.50), 255, "пятно краски");
-        assert_eq!(at(&pal, 0.64, 0.62), 0, "отверстие под палец пусто");
-        assert_eq!(at(&pal, 0.45, 0.62), 0, "середина палитры пуста");
+        let br = brush(n, INK);
+        assert_eq!(at(&br, 0.32, 0.68), 255, "щетина закрашена");
+        assert_eq!(at(&br, 0.64, 0.36), 0, "ручка пуста внутри");
+        assert_eq!(at(&br, 0.68, 0.40), 255, "край ручки");
+        assert_eq!(at(&br, 0.45, 0.55), 0, "обойма пуста внутри");
+        assert_eq!(at(&br, 0.51, 0.61), 255, "край обоймы");
+        assert_eq!(at(&br, 0.40, 0.83), 0, "рядом с щетиной пусто");
         let bk = book(n, INK);
         assert_eq!(at(&bk, 0.50, 0.55), 255, "корешок");
         assert_eq!(at(&bk, 0.44, 0.48), 0, "между корешком и строками пусто");
