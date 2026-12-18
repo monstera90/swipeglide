@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.14 (18.12)
+// Версия: 1.15 (18.12)
 
 import android.content.ComponentName
 import android.content.Context
@@ -76,22 +76,44 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("extra_row", enabled).apply()
     }
 
-    /** Считать нейросеть на GPU. По умолчанию выключено (CPU работает везде). */
-    fun aiGpu(context: Context): Boolean =
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("ai_gpu", false)
-
-    fun setAiGpu(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("ai_gpu", enabled).putString("ai_gpu_status", "").apply()
-        // С включением GPU время в памяти становится 5 минут; выбор, сделанный на CPU, остаётся нетронутым.
-        if (enabled) setAiInt(context, "ai_idle_gpu", 5)
+    /** Где считать нейросеть: 0 — CPU (работает везде), 1 — GPU, 2 — NPU. Прежняя галочка «на GPU» читается как 1. */
+    fun aiBackend(context: Context): Int {
+        val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        if (p.contains("ai_backend")) return p.getInt("ai_backend", 0).coerceIn(0, 2)
+        return if (p.getBoolean("ai_gpu", false)) 1 else 0
     }
 
-    /** Чем кончился последний запуск модели на GPU: «ok» — считает на GPU, иначе причина отказа; пусто — ещё не пробовали. */
-    fun aiGpuStatus(context: Context): String =
+    /** Выбрать, где считать. Прошлый статус и отметка о сбое NPU сбрасываются: после смены режима всё пробуется заново. */
+    fun setAiBackend(context: Context, value: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putInt("ai_backend", value).putBoolean("ai_gpu", value == 1)
+            .putString("ai_gpu_status", "").putBoolean("ai_npu_guard", false).apply()
+        // С включением GPU или NPU время в памяти становится 5 минут; выбор, сделанный на CPU, остаётся нетронутым.
+        if (value != 0) setAiInt(context, "ai_idle_gpu", 5)
+    }
+
+    fun aiGpu(context: Context): Boolean = aiBackend(context) == 1
+
+    fun aiNpu(context: Context): Boolean = aiBackend(context) == 2
+
+    /** Чем кончился последний запуск модели на GPU или NPU: «ok» — считает на нём, иначе причина отказа; пусто — ещё не пробовали. */
+    fun aiAccelStatus(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("ai_gpu_status", "") ?: ""
 
-    fun setAiGpuStatus(context: Context, status: String) {
+    fun setAiAccelStatus(context: Context, status: String) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString("ai_gpu_status", status).apply()
+    }
+
+    /**
+     * Сторож запуска NPU: драйвер NPU на части телефонов обрывает весь процесс (SIGSEGV), и это не перехватить.
+     * Перед запуском ставится «true» (синхронно, `commit`), после — «false»; если при следующем запуске там «true»,
+     * значит процесс умер на NPU, и его больше не пробуем, пока пользователь сам не выберет NPU заново.
+     */
+    fun npuGuard(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("ai_npu_guard", false)
+
+    fun setNpuGuard(context: Context, started: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("ai_npu_guard", started).commit()
     }
 
     /** Стиль нейросети: 0 — как у автора, 1 — разговорный, 2 — официальный, 3 — литературный. */
@@ -110,12 +132,13 @@ object Prefs {
     fun aiIdleMinutes(context: Context): Int = aiInt(context, "ai_idle", 1)
     fun setAiIdleMinutes(context: Context, value: Int) = setAiInt(context, "ai_idle", value)
 
-    /** Сколько минут простоя модель остаётся в памяти на GPU (не меньше 5: загрузка на GPU дорогая). */
+    /** Сколько минут простоя модель остаётся в памяти на GPU или NPU (не меньше 5: загрузка на них дорогая). */
     fun aiIdleGpuMinutes(context: Context): Int = aiInt(context, "ai_idle_gpu", 5).coerceAtLeast(5)
     fun setAiIdleGpuMinutes(context: Context, value: Int) = setAiInt(context, "ai_idle_gpu", value)
 
-    /** Время в памяти, которое действует сейчас: своё для GPU, пока он включён, иначе выбранное для CPU. */
-    fun aiIdleActive(context: Context): Int = if (aiGpu(context)) aiIdleGpuMinutes(context) else aiIdleMinutes(context)
+    /** Время в памяти, которое действует сейчас: своё для GPU и NPU, пока они включены, иначе выбранное для CPU. */
+    fun aiIdleActive(context: Context): Int =
+        if (aiBackend(context) != 0) aiIdleGpuMinutes(context) else aiIdleMinutes(context)
 
     private fun aiInt(context: Context, key: String, default: Int): Int =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(key, default)

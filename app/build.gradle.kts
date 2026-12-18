@@ -46,6 +46,16 @@ android {
         }
     }
 
+    packaging {
+        jniLibs {
+            // Движок ищет библиотеки NPU в обычной папке на диске (Backend.NPU(nativeLibraryDir)), а не внутри APK:
+            // без распаковки при установке папка осталась бы пустой.
+            useLegacyPackaging = true
+            // Модели для NPU скомпилированы заранее, плагин-компилятор нужен только для компиляции на устройстве.
+            excludes += "**/libLiteRtCompilerPlugin_MediaTek.so"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -55,4 +65,6 @@ android {
 dependencies {
     // Локальная нейросеть (модели .litertlm). 0.16.1 собирается с Kotlin 2.2+; 0.17 и новее требуют Kotlin 2.3+.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
+    // Библиотека связи с NPU MediaTek (libLiteRtDispatch_MediaTek.so): без неё Backend.NPU на Dimensity не запустится.
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.2")
 }

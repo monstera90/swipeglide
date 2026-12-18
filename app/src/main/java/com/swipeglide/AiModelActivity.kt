@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.9 (18.12)
+// Версия: 2.10 (18.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -91,23 +91,28 @@ class AiModelActivity : Activity() {
             Prefs.aiCreativity(this),
         ) { Prefs.setAiCreativity(this, it) }
 
+        header("Где считать")
+        note("Если GPU или NPU не заведётся, модель сама пересчитается на CPU, а причина отказа появится ниже.")
+        options(
+            listOf(
+                AiStyles.Option("CPU", "Работает везде, медленнее всего."),
+                AiStyles.Option("GPU", "Быстрее, но работает не на всех устройствах."),
+                AiStyles.Option("NPU", "Нейропроцессор MediaTek (например, POCO X6 Pro): экономит заряд и греет меньше. " +
+                    "Нужна модель .litertlm, скомпилированная заранее под ваш SoC; обычная Gemma не подойдёт."),
+            ),
+            Prefs.aiBackend(this),
+        ) {
+            Prefs.setAiBackend(this, it)
+            AiFixer.unload()
+            buildIdle()
+        }
+        gpuStatus = note("")
+
         header("Держать модель в памяти")
         note("Дольше — быстрее повторные запросы, но память занята.")
         idleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(idleBox)
         buildIdle()
-
-        column.addView(CheckBox(this).apply {
-            text = "Считать на GPU (быстрее, но работает не на всех устройствах)"
-            isChecked = Prefs.aiGpu(this@AiModelActivity)
-            setOnCheckedChangeListener { _, on ->
-                Prefs.setAiGpu(this@AiModelActivity, on)
-                AiFixer.unload()
-                buildIdle()
-            }
-        })
-
-        gpuStatus = note("")
 
         header("Попробовать")
         column.addView(EditText(this).apply {
@@ -124,12 +129,12 @@ class AiModelActivity : Activity() {
     }
 
     /**
-     * Выбор времени в памяти. Пока включён GPU, «1 мин» недоступна, а выбор хранится отдельно от CPU:
+     * Выбор времени в памяти. Пока включён GPU или NPU, «1 мин» недоступна, а выбор хранится отдельно от CPU:
      * при возврате на CPU показывается то, что было выбрано на нём.
      */
     private fun buildIdle() {
         idleBox.removeAllViews()
-        val gpu = Prefs.aiGpu(this)
+        val gpu = Prefs.aiBackend(this) != 0
         val minutes = listOf(1, 5, 15)
         val current = if (gpu) Prefs.aiIdleGpuMinutes(this) else Prefs.aiIdleMinutes(this)
         val group = RadioGroup(this)
@@ -204,13 +209,16 @@ class AiModelActivity : Activity() {
     }
 
     private fun update() {
-        val gpu = Prefs.aiGpuStatus(this)
-        gpuStatus.text = when {
-            !Prefs.aiGpu(this) -> ""
-            gpu == "ok" -> "GPU работает."
-            gpu.isEmpty() -> "GPU включён: проверится при первом запросе к модели."
-            else -> "$gpu\nСчитаю на CPU."
+        val mode = Prefs.aiBackend(this)
+        val status = Prefs.aiAccelStatus(this)
+        val label = if (mode == 2) "NPU" else "GPU"
+        val state = when {
+            mode == 0 -> ""
+            status == "ok" -> "$label работает."
+            status.isEmpty() -> "$label включён: проверится при первом запросе к модели."
+            else -> "$status\nСчитаю на CPU."
         }
+        gpuStatus.text = if (mode == 2) "$state\n${NpuSupport.hints(this, ModelStore.name(this))}".trim() else state
         gpuStatus.visibility = if (gpuStatus.text.isEmpty()) View.GONE else View.VISIBLE
 
         val models = ModelStore.list(this)

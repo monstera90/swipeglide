@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Версия: 1.9 (18.12) -->
+<!-- Версия: 1.10 (18.12) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Самообновление: проверка релиза на GitHub и установка скачанного APK -->
@@ -101,6 +101,17 @@
         <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
         <uses-native-library android:name="libOpenCL-car.so" android:required="false" />
         <uses-native-library android:name="libPVROCL.so" android:required="false" />
+
+        <!-- Нужны только для расчёта нейросети на NPU MediaTek (NeuroPilot). Адаптер лежит в прошивке телефона;
+             как и OpenCL выше, он открывается из приложения, только если объявлен здесь. Версия адаптера зависит
+             от прошивки, поэтому перечислены все известные имена; отсутствующие система просто пропускает. -->
+        <uses-native-library android:name="libneuron_adapter_mgvi.so" android:required="false" />
+        <uses-native-library android:name="libneuron_adapter.so" android:required="false" />
+        <uses-native-library android:name="libneuronusdk_adapter.mtk.so" android:required="false" />
+        <uses-native-library android:name="libneuronusdk_adapter.8.mtk.so" android:required="false" />
+        <uses-native-library android:name="libneuronusdk_adapter.9.mtk.so" android:required="false" />
+        <uses-native-library android:name="libneuronusdk_adapter.10.mtk.so" android:required="false" />
+        <uses-native-library android:name="libneuron_sys_util.mtk.so" android:required="false" />
 
         <!-- Сама клавиатура -->
         <service

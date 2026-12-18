@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.9 (18.12)
+// Версия: 1.10 (18.12)
 
 import android.content.Context
 import android.os.Handler
@@ -69,16 +69,17 @@ object AiFixer {
                     loaded = true
                 }
                 try {
-                    job(model).also { if (model is LiteRtBackend && model.usingGpu) Prefs.setAiGpuStatus(context, "ok") }
+                    job(model).also { if (model is LiteRtBackend && model.accelerated) Prefs.setAiAccelStatus(context, "ok") }
                 } catch (e: Throwable) {
-                    // GPU мог собрать движок, но упасть на первом же расчёте: тогда пробуем ещё раз на CPU.
-                    if (model !is LiteRtBackend || !model.usingGpu) throw e
-                    // Наши собственные отказы («модель ответила не по делу») — не вина GPU.
+                    // GPU или NPU мог собрать движок, но упасть на первом же расчёте: тогда пробуем ещё раз на CPU.
+                    if (model !is LiteRtBackend || !model.accelerated) throw e
+                    // Наши собственные отказы («модель ответила не по делу») — не вина ускорителя.
                     if (e is IllegalStateException && e.message?.any { it in 'а'..'я' } == true) throw e
-                    Prefs.setAiGpuStatus(context, "GPU не посчитал: " +
+                    val label = if (model.accelerator == 2) "NPU" else "GPU"
+                    Prefs.setAiAccelStatus(context, "$label не посчитал: " +
                         (e.message ?: e.javaClass.simpleName).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(300))
                     close()
-                    val cpu = LiteRtBackend(context, path, allowGpu = false).also {
+                    val cpu = LiteRtBackend(context, path, allowAccel = false).also {
                         backend = it
                         loadedPath = path
                         loaded = true

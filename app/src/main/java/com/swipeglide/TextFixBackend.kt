@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.6 (18.12)
+// Версия: 2.7 (18.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -33,23 +33,56 @@ interface TextFixBackend : AutoCloseable {
 class TaskReply(val text: String, val continued: Boolean)
 
 /** Локальная модель .litertlm на LiteRT-LM. Конструктор загружает её в память. */
-class LiteRtBackend(private val context: Context, modelPath: String, allowGpu: Boolean = true) : TextFixBackend {
+class LiteRtBackend(private val context: Context, modelPath: String, allowAccel: Boolean = true) : TextFixBackend {
 
-    /** Модель действительно считается на GPU (а не откатилась на CPU). */
-    var usingGpu = false
+    /** На чём модель действительно считается: 0 — CPU (в том числе после отката), 1 — GPU, 2 — NPU. */
+    var accelerator = 0
         private set
+
+    /** Модель считается на GPU или NPU, а не откатилась на CPU. */
+    val accelerated: Boolean get() = accelerator != 0
 
     private val engine: Engine = run {
         val cache = context.cacheDir.path
-        if (allowGpu && Prefs.aiGpu(context)) {
-            // GPU есть не на всяком устройстве: не завёлся — считаем на CPU, но причину запоминаем и показываем
-            // на экране «Нейросеть», иначе отказ GPU неотличим от того, что он просто не включался.
-            runCatching { start(modelPath, Backend.GPU(), cache) }
-                .onSuccess { usingGpu = true }
-                .onFailure { Prefs.setAiGpuStatus(context, "GPU не запустился: ${reason(it)}") }
-                .getOrElse { start(modelPath, Backend.CPU(), cache) }
+        when (if (allowAccel) Prefs.aiBackend(context) else 0) {
+            1 -> startAccelerated(1, "GPU", modelPath, cache) { Backend.GPU() }
+            2 -> startAccelerated(2, "NPU", modelPath, cache) {
+                // Библиотеки NPU приложение везёт с собой (litert-npu-runtime-mediatek), движок ищет их в этой папке.
+                Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
+            }
+            else -> start(modelPath, Backend.CPU(), cache)
+        }
+    }
+
+    /**
+     * GPU и NPU есть не на всяком устройстве: не завёлся — считаем на CPU, но причину запоминаем и показываем
+     * на экране «Нейросеть», иначе отказ неотличим от того, что он просто не включался.
+     */
+    private fun startAccelerated(code: Int, label: String, path: String, cache: String, make: () -> Backend): Engine {
+        var failure = ""
+        if (code == 2 && Prefs.npuGuard(context)) {
+            // Прошлый запуск на NPU оборвал процесс (сбой драйвера, не перехватывается): второй раз не рискуем.
+            failure = "в прошлый раз запуск на NPU оборвал процесс (сбой драйвера), повторно не пробую; " +
+                "выберите NPU заново, чтобы попробовать ещё раз"
         } else {
-            start(modelPath, Backend.CPU(), cache)
+            if (code == 2) Prefs.setNpuGuard(context, true)
+            try {
+                val engine = start(path, make(), cache)
+                accelerator = code
+                return engine
+            } catch (e: Throwable) {
+                failure = reason(e)
+            } finally {
+                if (code == 2) Prefs.setNpuGuard(context, false)
+            }
+        }
+        Prefs.setAiAccelStatus(context, "$label не запустился: $failure")
+        return try {
+            start(path, Backend.CPU(), cache)
+        } catch (e: Throwable) {
+            // Модель, скомпилированная под NPU, на CPU не идёт: тогда причина отказа NPU — главная.
+            if (code == 2) error("NPU не запустился ($failure); на CPU эта модель не работает: ${reason(e)}")
+            throw e
         }
     }
 
