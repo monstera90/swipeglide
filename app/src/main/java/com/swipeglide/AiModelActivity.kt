@@ -29,6 +29,7 @@ class AiModelActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var column: LinearLayout
     private lateinit var gpuStatus: TextView
+    private lateinit var idleBox: LinearLayout
     private lateinit var status: TextView
     private lateinit var choose: Button
     private lateinit var modelsBox: LinearLayout
@@ -92,18 +93,17 @@ class AiModelActivity : Activity() {
 
         header("Держать модель в памяти")
         note("Дольше — быстрее повторные запросы, но память занята.")
-        val minutes = listOf(1, 5, 15)
-        options(
-            minutes.map { AiStyles.Option("$it мин", "") },
-            minutes.indexOf(Prefs.aiIdleMinutes(this)).coerceAtLeast(0),
-        ) { Prefs.setAiIdleMinutes(this, minutes[it]) }
+        idleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(idleBox)
+        buildIdle()
 
         column.addView(CheckBox(this).apply {
-            text = "Считать на GPU (при первом запросе приложение само сравнит скорость с CPU и выберет быстрее)"
+            text = "Считать на GPU (быстрее, но работает не на всех устройствах)"
             isChecked = Prefs.aiGpu(this@AiModelActivity)
             setOnCheckedChangeListener { _, on ->
                 Prefs.setAiGpu(this@AiModelActivity, on)
                 AiFixer.unload()
+                buildIdle()
             }
         })
 
@@ -121,6 +121,33 @@ class AiModelActivity : Activity() {
             fitsSystemWindows = true
             addView(column)
         })
+    }
+
+    /**
+     * Выбор времени в памяти. Пока включён GPU, «1 мин» недоступна, а выбор хранится отдельно от CPU:
+     * при возврате на CPU показывается то, что было выбрано на нём.
+     */
+    private fun buildIdle() {
+        idleBox.removeAllViews()
+        val gpu = Prefs.aiGpu(this)
+        val minutes = listOf(1, 5, 15)
+        val current = if (gpu) Prefs.aiIdleGpuMinutes(this) else Prefs.aiIdleMinutes(this)
+        val group = RadioGroup(this)
+        minutes.forEach { value ->
+            group.addView(RadioButton(this).apply {
+                id = View.generateViewId()
+                text = if (gpu && value == 1) "1 мин\nНа GPU недоступно: его загрузка дорогая." else "$value мин"
+                textSize = 15f
+                isEnabled = !(gpu && value == 1)
+                setPadding(dp(8), dp(8), 0, dp(8))
+                setOnClickListener {
+                    if (gpu) Prefs.setAiIdleGpuMinutes(this@AiModelActivity, value)
+                    else Prefs.setAiIdleMinutes(this@AiModelActivity, value)
+                }
+            })
+        }
+        (group.getChildAt(minutes.indexOf(current).coerceAtLeast(0)) as RadioButton).let { group.check(it.id) }
+        idleBox.addView(group)
     }
 
     private fun header(title: String, size: Float = 18f) {

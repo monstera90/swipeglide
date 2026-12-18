@@ -86,10 +86,7 @@ object AiFixer {
                     job(cpu)
                 }
             }
-            // Загрузка на GPU дорогая (веса уходят на видеокарту, шейдеры компилируются): выгружать её через минуту
-            // значит платить за неё почти каждым запросом, поэтому на GPU держим не меньше пяти минут.
-            val keep = Prefs.aiIdleMinutes(context).coerceAtLeast(if ((backend as? LiteRtBackend)?.usingGpu == true) 5 else 1)
-            idle = worker.schedule({ close() }, keep.toLong(), TimeUnit.MINUTES)
+            idle = worker.schedule({ close() }, Prefs.aiIdleActive(context).toLong(), TimeUnit.MINUTES)
             main.post {
                 busy = false
                 done(result)
