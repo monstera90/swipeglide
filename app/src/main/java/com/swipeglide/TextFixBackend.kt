@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.8 (18.12)
+// Версия: 2.9 (19.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -71,6 +71,8 @@ class LiteRtBackend(
      */
     private fun startAccelerated(code: Int, label: String, path: String, cache: String, make: () -> Backend): Engine {
         var failure: String? = null
+        // Этап для экрана «Нейросеть»: загрузка GPU в фоне пишется отдельной строкой.
+        fun say(text: String) = if (cpuFallback) AiFixer.stage(text) else AiFixer.bgStage(text)
         if (code == 2) {
             failure = if (Prefs.npuGuard(context)) {
                 "в прошлый раз NPU оборвал процесс (сбой драйвера), повторно не пробую; " +
@@ -81,6 +83,7 @@ class LiteRtBackend(
         }
         if (failure == null) {
             if (code == 2) Prefs.setNpuGuard(context, true)
+            say("Загрузка модели на $label")
             try {
                 val engine = start(path, make(), cache)
                 accelerator = code
@@ -106,6 +109,8 @@ class LiteRtBackend(
     private fun probeNpu(path: String, cache: String): String? {
         val signature = NpuProbe.signature(context, path)
         if (Prefs.npuProbeOk(context) == signature) return null
+        val say = if (cpuFallback) AiFixer::stage else AiFixer::bgStage
+        say("Проверка NPU в отдельном процессе: идёт компиляция модели под NPU, это может занять несколько минут (до 10)")
         val problem = NpuProbe.run(context, path, cache)
         if (problem == null) {
             Prefs.setNpuProbeOk(context, signature)

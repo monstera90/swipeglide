@@ -1,9 +1,10 @@
 package com.swipeglide
-// Версия: 1.11 (18.12)
+// Версия: 1.12 (19.12)
 
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -35,6 +36,39 @@ object AiFixer {
     @Volatile
     var loaded = false
         private set
+
+    // Что делает нейросеть прямо сейчас, для экрана «Нейросеть»: этап и время его начала. [bg*] — загрузка GPU в фоне.
+    @Volatile private var stageText = ""
+    @Volatile private var stageSince = 0L
+    @Volatile private var bgText = ""
+    @Volatile private var bgSince = 0L
+    @Volatile private var lastNote = ""
+    @Volatile private var bgNote = ""
+
+    fun stage(text: String) {
+        stageText = text
+        stageSince = SystemClock.elapsedRealtime()
+    }
+
+    fun bgStage(text: String) {
+        bgText = text
+        bgSince = SystemClock.elapsedRealtime()
+    }
+
+    private fun clock(ms: Long): String = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
+
+    private fun modeName(code: Int) = when (code) { 1 -> "GPU"; 2 -> "NPU"; else -> "CPU" }
+
+    /** Текст для экрана: текущие этапы с таймером и итог последнего запроса; пусто — ничего не происходит. */
+    fun progress(): String {
+        val now = SystemClock.elapsedRealtime()
+        val lines = ArrayList<String>()
+        if (stageText.isNotEmpty()) lines += "⏳ $stageText — ${clock(now - stageSince)}"
+        if (bgText.isNotEmpty()) lines += "⏳ В фоне: $bgText — ${clock(now - bgSince)}"
+        if (lastNote.isNotEmpty()) lines += lastNote
+        if (bgNote.isNotEmpty()) lines += bgNote
+        return lines.joinToString("\n")
+    }
 
     var busy = false
         private set
@@ -69,6 +103,10 @@ object AiFixer {
         busy = true
         worker.execute {
             idle?.cancel(false)
+            var loadMs = 0L
+            var jobMs = 0L
+            var where = "CPU"
+            val started = SystemClock.elapsedRealtime()
             // Throwable: сюда же попадают нехватка памяти и отсутствие библиотеки для процессора.
             val result = runCatching {
                 val mode = Prefs.aiBackend(context)
@@ -77,11 +115,17 @@ object AiFixer {
                 // Выбрали другую модель: прежнюю выгружаем, грузим новую.
                 if (backend != null && loadedPath != path) close()
                 if (auto) adoptWarm(path)
+                val fresh = backend == null
+                if (fresh) stage("Загрузка модели на ${modeName(if (auto) Prefs.AI_CPU else mode)}")
                 val model = backend ?: LiteRtBackend(context, path, if (auto) Prefs.AI_CPU else mode).also {
                     backend = it
                     loadedPath = path
                     loaded = true
                 }
+                if (model is LiteRtBackend) where = modeName(model.accelerator)
+                if (fresh) loadMs = SystemClock.elapsedRealtime() - started
+                stage("Нейросеть обрабатывает запрос")
+                val jobStart = SystemClock.elapsedRealtime()
                 // CPU уже готов и сейчас начнёт считать: самое время грузить GPU в фоне.
                 if (auto && model is LiteRtBackend && !model.accelerated) startWarming(context, path)
                 // Падение драйвера NPU посреди расчёта не перехватить: метка остаётся, и NPU больше не пробуется.
@@ -101,6 +145,7 @@ object AiFixer {
                         close()
                         // В авто-режиме GPU больше не пробуем до выгрузки: отметка о попытке сохраняется.
                         if (auto) synchronized(lock) { warmPath = path }
+                        where = "CPU (откат)"
                         val cpu = LiteRtBackend(context, path, Prefs.AI_CPU).also {
                             backend = it
                             loadedPath = path
@@ -109,9 +154,15 @@ object AiFixer {
                         job(cpu)
                     }
                 } finally {
+                    jobMs = SystemClock.elapsedRealtime() - jobStart
                     if (guardNpu) Prefs.setNpuGuard(context, false)
                 }
             }
+            stage("")
+            lastNote = result.fold(
+                { "Последний запрос: считал $where; загрузка модели ${if (loadMs > 0) clock(loadMs) else "не понадобилась"}, расчёт ${clock(jobMs)}." },
+                { "Последний запрос не удался: ${(it.message ?: it.javaClass.simpleName).lineSequence().firstOrNull { l -> l.isNotBlank() }.orEmpty().take(200)}" },
+            )
             idle = worker.schedule({ close() }, Prefs.aiIdleActive(context).toLong(), TimeUnit.MINUTES)
             main.post {
                 busy = false
@@ -141,7 +192,13 @@ object AiFixer {
         }
         loader.execute {
             // Без отката на CPU: CPU-движок у авто-режима уже есть. Причина отказа GPU пишется в статус внутри.
+            bgNote = ""
+            bgStage("Загрузка GPU")
+            val began = SystemClock.elapsedRealtime()
             val gpu = runCatching { LiteRtBackend(context, path, 1, cpuFallback = false) }.getOrNull()
+            bgStage("")
+            bgNote = if (gpu != null) "GPU загрузился в фоне за ${clock(SystemClock.elapsedRealtime() - began)}: следующие запросы пойдут на нём."
+            else "GPU в фоне не загрузился, считаю на CPU."
             synchronized(lock) {
                 if (gpu != null && gen == generation && warmPath == path) warm = gpu
                 else if (gpu != null) runCatching { gpu.close() }

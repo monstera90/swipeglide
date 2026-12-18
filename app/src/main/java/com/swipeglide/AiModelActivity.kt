@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.14 (18.12)
+// Версия: 2.15 (19.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -34,6 +34,8 @@ class AiModelActivity : Activity() {
     private lateinit var column: LinearLayout
     private lateinit var gpuStatus: TextView
     private lateinit var reportBox: LinearLayout
+    private lateinit var liveStatus: TextView
+    private lateinit var testButton: Button
     private lateinit var idleBox: LinearLayout
     private lateinit var status: TextView
     private lateinit var choose: Button
@@ -119,6 +121,15 @@ class AiModelActivity : Activity() {
             buildIdle()
         }
         gpuStatus = note("")
+
+        // Что происходит сейчас: загрузка, компиляция, расчёт — с таймером; и итог последнего запроса.
+        liveStatus = note("")
+        testButton = button("Загрузить и проверить модель сейчас") {
+            AiFixer.fix(this, "Привет, как дела?") { result ->
+                val text = result.fold({ "Модель ответила: ${it.take(80)}" }, { "Не вышло: ${it.message?.lineSequence()?.firstOrNull().orEmpty().take(120)}" })
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+            }
+        }
 
         // Отчёт об отказе NPU: появляется, когда проверка NPU не прошла (NpuCrashReport.save).
         reportBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
@@ -263,6 +274,10 @@ class AiModelActivity : Activity() {
         gpuStatus.text = if (mode == Prefs.AI_NPU) "$state\n${NpuSupport.hints(this, ModelStore.name(this))}".trim() else state
         gpuStatus.visibility = if (gpuStatus.text.isEmpty()) View.GONE else View.VISIBLE
         reportBox.visibility = if (NpuCrashReport.exists(this)) View.VISIBLE else View.GONE
+        val live = AiFixer.progress()
+        liveStatus.text = live
+        liveStatus.visibility = if (live.isEmpty()) View.GONE else View.VISIBLE
+        testButton.isEnabled = !AiFixer.busy
 
         val models = ModelStore.list(this)
         val active = ModelStore.active(this)
