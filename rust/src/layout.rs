@@ -183,7 +183,8 @@ fn bottom_row(toggle_label: &str, toggle_kind: KeyKind) -> Vec<Key> {
 /// Дополнительный ряд над клавиатурой: столько кнопок, сколько в верхнем ряду русской раскладки.
 /// Слева — экран нейросети, продолжение, исправление и смайлики; следом буфер обмена и частые
 /// фразы (шаблоны) и «Aa»; дальше переписать и дописать задачу. Крайняя справа кнопка (над «х»
-/// верхнего ряда букв) переключает стиль нейросети по кругу; перед ней — свободная заглушка.
+/// верхнего ряда букв) переключает стиль нейросети по кругу; перед ней (над «з») — дубликат
+/// кнопки «скачать обновление» из выпадающего меню.
 /// Кнопки «≡» и переключения модели живут не здесь, а в ряду заглушек на раскладке знаков
 /// (`symbols_extra_row`).
 pub fn extra_row() -> Vec<Key> {
@@ -199,7 +200,8 @@ pub fn extra_row() -> Vec<Key> {
         Key::new("Aa", KeyKind::FormatOpen, 1.0),
         Key::new("↻", KeyKind::AiRewrite, 1.0),
         Key::new("✍", KeyKind::AiTask, 1.0),
-        Key::new("", KeyKind::Stub, 1.0),
+        // Дубликат кнопки «скачать обновление» из выпадающего меню (над «з»); значок рисует `icons`.
+        Key::new("", KeyKind::UpdateOpen, 1.0),
         Key::new("Стиль", KeyKind::AiStyle, 1.0),
     ]
 }
@@ -255,9 +257,9 @@ fn letters_ru() -> Vec<Vec<Key>> {
 }
 
 /// Цифры и символы (общие для всех языков). Сумма весов в каждом ряду = 10.
-/// В третьем ряду слева — кнопка настроек (раньше там было пустое место).
+/// В третьем ряду слева — пустая кнопка-заглушка (шестерёнка отсюда убрана; настройки — в «≡»).
 pub fn symbols() -> Vec<Vec<Key>> {
-    let mut row3 = vec![Key::new("⚙", KeyKind::Settings, 1.5)];
+    let mut row3 = vec![Key::new("", KeyKind::Stub, 1.5)];
     row3.extend(chars("*\"':;!?"));
     row3.push(backspace(1.5));
 
@@ -293,10 +295,11 @@ mod tests {
     }
 
     #[test]
-    fn symbols_have_settings_button_in_third_row() {
+    fn symbols_have_empty_stub_in_place_of_gear_in_third_row() {
         let rows = symbols();
         let first = &rows[2][0];
-        assert_eq!(first.kind, KeyKind::Settings);
+        assert_eq!(first.kind, KeyKind::Stub);
+        assert!(first.label.is_empty());
         assert!((first.weight - 1.5).abs() < 1e-4);
     }
 

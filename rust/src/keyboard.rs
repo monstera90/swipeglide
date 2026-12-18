@@ -1558,6 +1558,8 @@ impl Keyboard {
         let mut out = Vec::new();
         for kr in &self.rects {
             let frac = match kr.key.kind {
+                // Дубликат «обновления» в ряду ИИ-кнопок (буквы, над «з»): значок помельче, как у соседей.
+                KeyKind::UpdateOpen if !self.symbols && !self.menu => 0.58,
                 KeyKind::FloatToggle
                 | KeyKind::SettingsOpen
                 | KeyKind::UpdateOpen
@@ -3554,7 +3556,7 @@ mod tests {
         let mut k = kb();
         tap(&mut k, "?123");
         assert!(!k.menu_open());
-        let fx = tap(&mut k, "⚙");
+        let fx = enter_menu(&mut k);
         assert!(k.menu_open());
         // Сама кнопка ничего не вводит.
         assert!(!fx.iter().any(|e| matches!(
@@ -3570,19 +3572,20 @@ mod tests {
     }
 
     #[test]
-    fn settings_button_is_only_on_symbols_layout() {
-        let k = kb();
+    fn settings_gear_is_gone_from_symbols_layout() {
+        let mut k = kb();
         assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::Settings));
-        let mut k = k;
         tap(&mut k, "?123");
-        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::Settings));
+        assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::Settings));
+        // На её месте пустая кнопка-заглушка.
+        assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::Stub));
     }
 
     #[test]
     fn float_toggle_switches_mode_and_reports_it() {
         let mut k = kb();
         tap(&mut k, "?123");
-        tap(&mut k, "⚙");
+        enter_menu(&mut k);
         assert!(!k.floating());
 
         let fx = tap_toggle(&mut k);
@@ -3599,7 +3602,7 @@ mod tests {
     fn float_toggle_is_a_menu_button_with_one_icon_and_state_shown_by_highlight() {
         let mut k = kb();
         tap(&mut k, "?123");
-        tap(&mut k, "⚙");
+        enter_menu(&mut k);
         let docked_rect = rect_of(&k, KeyKind::FloatToggle);
         // Кнопка меню: ниже ряда и не уже своей высоты.
         assert!(docked_rect.bottom - docked_rect.top < k.row_height());
@@ -3665,9 +3668,17 @@ mod tests {
         fx
     }
 
+    /// Шестерёнки на раскладке знаков больше нет: меню настроек открываем напрямую.
+    fn enter_menu(k: &mut Keyboard) -> Vec<Effect> {
+        k.menu = true;
+        k.palette = false;
+        k.rebuild_rects();
+        Vec::new()
+    }
+
     fn open_menu(k: &mut Keyboard) {
         tap(k, "?123");
-        tap(k, "⚙");
+        enter_menu(k);
         assert!(k.menu_open());
     }
 
@@ -3706,16 +3717,10 @@ mod tests {
     }
 
     #[test]
-    fn settings_gear_on_symbols_layout_is_an_icon_too() {
+    fn symbols_layout_has_no_icons_and_letters_have_no_icons_without_extra_row() {
         let mut k = kb();
         tap(&mut k, "?123");
-        let f = k.frame();
-        assert_eq!(f.icons.len(), 1, "шестерёнка в раскладке знаков — значок");
-        let gear = rect_of(&k, KeyKind::Settings);
-        let i = &f.icons[0];
-        assert!(i.left >= gear.left && i.left + i.width as f32 <= gear.right);
-        assert!(i.top >= gear.top && i.top + i.height as f32 <= gear.bottom);
-        // Значков на буквенной раскладке нет.
+        assert!(k.frame().icons.is_empty(), "шестерёнки на знаках больше нет");
         tap(&mut k, "ABC");
         assert!(k.frame().icons.is_empty());
     }
@@ -3781,7 +3786,7 @@ mod tests {
         // В плавающем режиме «↕» нет, а кнопки остаются в тех же колонках.
         let mut f = kb_floating();
         tap(&mut f, "?123");
-        tap(&mut f, "⚙");
+        enter_menu(&mut f);
         let panel = f.panel_rect().expect("панель");
         let update = rect_of(&f, KeyKind::UpdateOpen);
         let settings = rect_of(&f, KeyKind::SettingsOpen);
@@ -3808,7 +3813,7 @@ mod tests {
         // В плавающем режиме кнопка тоже есть и тоже помещается в панель.
         let mut f = kb_floating();
         tap(&mut f, "?123");
-        tap(&mut f, "⚙");
+        enter_menu(&mut f);
         let templates = rect_of(&f, KeyKind::TemplateOpen);
         let words = rect_of(&f, KeyKind::WordsOpen);
         let panel = f.panel_rect().expect("панель");
@@ -3827,7 +3832,7 @@ mod tests {
     fn menu_buttons_are_one_size_wider_than_tall_and_do_not_overlap() {
         for mut k in [kb(), kb_floating()] {
             tap(&mut k, "?123");
-            tap(&mut k, "⚙");
+            enter_menu(&mut k);
             let back = rect_of(&k, KeyKind::MenuBack);
             let panel = k.panel_rect();
             let right_edge = panel.map_or(k.width, |p| p.right);
@@ -3905,7 +3910,7 @@ mod tests {
         let docked = column(&k, 0.0, k.width);
         let mut f = kb_floating();
         tap(&mut f, "?123");
-        tap(&mut f, "⚙");
+        enter_menu(&mut f);
         let p = f.panel_rect().expect("панель");
         assert!((docked - column(&f, p.left, p.right - p.left)).abs() < 1e-3);
     }
@@ -4059,7 +4064,7 @@ mod tests {
         let mut k = kb();
         k.set_floating(true);
         tap(&mut k, "?123");
-        tap(&mut k, "⚙");
+        enter_menu(&mut k);
         assert!(k.menu_open());
         k.reset(0);
         assert!(!k.menu_open());
@@ -4072,7 +4077,7 @@ mod tests {
     fn swipe_does_not_type_in_menu() {
         let mut k = kb();
         tap(&mut k, "?123");
-        tap(&mut k, "⚙");
+        enter_menu(&mut k);
         assert!(k.glide_geometry().is_none());
     }
 
@@ -4171,7 +4176,7 @@ mod tests {
     fn toggle_in_menu_leaves_floating_and_restores_full_width() {
         let mut k = kb_floating();
         tap(&mut k, "?123");
-        tap(&mut k, "⚙");
+        enter_menu(&mut k);
         assert!(k.menu_open());
         // Меню тоже внутри панели.
         let panel = k.panel_rect().unwrap();
@@ -4255,7 +4260,7 @@ mod tests {
         // В плавающем режиме кнопки нет.
         let mut f = kb_floating();
         tap(&mut f, "?123");
-        tap(&mut f, "⚙");
+        enter_menu(&mut f);
         assert!(f.rects.iter().all(|r| r.key.kind != KeyKind::ResizeOpen));
     }
 
@@ -4471,7 +4476,7 @@ mod tests {
         // В плавающем режиме кнопка тоже есть и стоит правее кнопки буфера.
         let mut f = kb_floating();
         tap(&mut f, "?123");
-        tap(&mut f, "⚙");
+        enter_menu(&mut f);
         let clip = rect_of(&f, KeyKind::ClipOpen);
         let tmpl = rect_of(&f, KeyKind::TemplateOpen);
         assert!(tmpl.left > clip.right);
@@ -4633,7 +4638,7 @@ mod tests {
         // В плавающем режиме кнопка тоже есть и стоит правее кнопки «AI».
         let mut f = kb_floating();
         tap(&mut f, "?123");
-        tap(&mut f, "⚙");
+        enter_menu(&mut f);
         let ai = rect_of(&f, KeyKind::AiOpen);
         let clip = rect_of(&f, KeyKind::ClipOpen);
         assert!(clip.left > ai.right);
@@ -4768,8 +4773,8 @@ mod tests {
         {
             assert!(kr.key.label.is_empty(), "значок рисует icons, подписи нет");
         }
-        // На буквенной раскладке значков всего три: «:)», буфер и фразы.
-        assert_eq!(k.frame().icons.len(), 3);
+        // На буквенной раскладке значков четыре: «:)», буфер, фразы и обновление (над «з»).
+        assert_eq!(k.frame().icons.len(), 4);
     }
 
     #[test]
@@ -4824,7 +4829,7 @@ mod tests {
         assert!(!k.menu_open() && !k.tmpl_open());
         // Закрытая панель не оставляет «←» от прошлого раза: меню настроек потом открывается как обычно.
         tap(&mut k, "?123");
-        tap(&mut k, "⚙");
+        enter_menu(&mut k);
         assert!(k.menu_open());
         tap_kind(&mut k, KeyKind::MenuBack);
         assert!(!k.menu_open());
@@ -4871,7 +4876,7 @@ mod tests {
         let stubs: Vec<Rect> = k
             .rects
             .iter()
-            .filter(|r| r.key.kind == KeyKind::Stub)
+            .filter(|r| r.key.kind == KeyKind::Stub && (r.rect.top - row_top).abs() < 1e-3)
             .map(|r| r.rect)
             .collect();
         assert_eq!(stubs.len(), 8, "восемь заглушек, а правее — модель и «≡»");
@@ -4905,7 +4910,8 @@ mod tests {
         let out = touch_up(&mut k, "?123");
         assert!(!out.relayout);
         assert_eq!(k.height_px(), low);
-        assert_eq!(stub_count(&k), 0);
+        // Единственная заглушка — пустая кнопка на месте убранной шестерёнки (третий ряд слева).
+        assert_eq!(stub_count(&k), 1);
     }
 
     fn tap_key(k: &mut Keyboard, kind: KeyKind) -> Outcome {
