@@ -98,9 +98,8 @@ class AiModelActivity : Activity() {
                 AiStyles.Option("CPU", "Работает везде, медленнее всего."),
                 AiStyles.Option("GPU", "Быстрее, но работает не на всех устройствах."),
                 AiStyles.Option("NPU", "Нейропроцессор MediaTek (например, POCO X6 Pro): экономит заряд и греет меньше. " +
-                    "Нужна модель .litertlm, скомпилированная заранее под ваш SoC; обычная Gemma не подойдёт."),
-                AiStyles.Option("Автоматически выбирать между CPU/GPU", "Первый запрос обрабатывается на CPU, поскольку GPU дольше " +
-                    "загружается. Последующие запросы обрабатываются на GPU."),
+                    "Лучше всего модель .litertlm, скомпилированная заранее под ваш SoC; обычную модель приложение попробует " +
+                    "скомпилировать на телефоне при первой загрузке (долго, не гарантировано)."),
             ),
             Prefs.aiBackend(this),
         ) {
@@ -131,7 +130,7 @@ class AiModelActivity : Activity() {
     }
 
     /**
-     * Выбор времени в памяти. Пока включён GPU, NPU или авто, «1 мин» недоступна, а выбор хранится отдельно от CPU:
+     * Выбор времени в памяти. Пока включён GPU или NPU, «1 мин» недоступна, а выбор хранится отдельно от CPU:
      * при возврате на CPU показывается то, что было выбрано на нём.
      */
     private fun buildIdle() {
@@ -212,16 +211,13 @@ class AiModelActivity : Activity() {
 
     private fun update() {
         val mode = Prefs.aiBackend(this)
-        val accel = Prefs.aiAccelStatus(this)
+        val status = Prefs.aiAccelStatus(this)
         val label = if (mode == 2) "NPU" else "GPU"
         val state = when {
             mode == 0 -> ""
-            mode == Prefs.AI_BACKEND_AUTO && accel == "ok" -> "GPU работает."
-            mode == Prefs.AI_BACKEND_AUTO && accel.isEmpty() ->
-                "Авто: первый запрос посчитается на CPU, GPU загрузится в фоне."
-            accel == "ok" -> "$label работает."
-            accel.isEmpty() -> "$label включён: проверится при первом запросе к модели."
-            else -> "$accel\nСчитаю на CPU."
+            status == "ok" -> "$label работает."
+            status.isEmpty() -> "$label включён: проверится при первом запросе к модели."
+            else -> "$status\nСчитаю на CPU."
         }
         gpuStatus.text = if (mode == 2) "$state\n${NpuSupport.hints(this, ModelStore.name(this))}".trim() else state
         gpuStatus.visibility = if (gpuStatus.text.isEmpty()) View.GONE else View.VISIBLE

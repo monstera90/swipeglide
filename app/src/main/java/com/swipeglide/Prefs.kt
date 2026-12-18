@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.16 (18.12)
+// Версия: 1.15 (18.12)
 
 import android.content.ComponentName
 import android.content.Context
@@ -76,13 +76,10 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("extra_row", enabled).apply()
     }
 
-    /** Значение [aiBackend] «авто»: первый запрос считается на CPU, GPU тем временем грузится в фоне, дальше считает он. */
-    const val AI_BACKEND_AUTO = 3
-
-    /** Где считать нейросеть: 0 — CPU (работает везде), 1 — GPU, 2 — NPU, 3 — авто (CPU, затем GPU). Прежняя галочка «на GPU» читается как 1. */
+    /** Где считать нейросеть: 0 — CPU (работает везде), 1 — GPU, 2 — NPU. Прежняя галочка «на GPU» читается как 1. */
     fun aiBackend(context: Context): Int {
         val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-        if (p.contains("ai_backend")) return p.getInt("ai_backend", 0).coerceIn(0, AI_BACKEND_AUTO)
+        if (p.contains("ai_backend")) return p.getInt("ai_backend", 0).coerceIn(0, 2)
         return if (p.getBoolean("ai_gpu", false)) 1 else 0
     }
 
@@ -91,7 +88,7 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putInt("ai_backend", value).putBoolean("ai_gpu", value == 1)
             .putString("ai_gpu_status", "").putBoolean("ai_npu_guard", false).apply()
-        // С включением GPU, NPU или авто время в памяти становится 5 минут; выбор, сделанный на CPU, остаётся нетронутым.
+        // С включением GPU или NPU время в памяти становится 5 минут; выбор, сделанный на CPU, остаётся нетронутым.
         if (value != 0) setAiInt(context, "ai_idle_gpu", 5)
     }
 
@@ -135,11 +132,11 @@ object Prefs {
     fun aiIdleMinutes(context: Context): Int = aiInt(context, "ai_idle", 1)
     fun setAiIdleMinutes(context: Context, value: Int) = setAiInt(context, "ai_idle", value)
 
-    /** Сколько минут простоя модель остаётся в памяти на GPU, NPU или в режиме авто (не меньше 5: загрузка на них дорогая). */
+    /** Сколько минут простоя модель остаётся в памяти на GPU или NPU (не меньше 5: загрузка на них дорогая). */
     fun aiIdleGpuMinutes(context: Context): Int = aiInt(context, "ai_idle_gpu", 5).coerceAtLeast(5)
     fun setAiIdleGpuMinutes(context: Context, value: Int) = setAiInt(context, "ai_idle_gpu", value)
 
-    /** Время в памяти, которое действует сейчас: своё для GPU, NPU и авто, пока они включены, иначе выбранное для CPU. */
+    /** Время в памяти, которое действует сейчас: своё для GPU и NPU, пока они включены, иначе выбранное для CPU. */
     fun aiIdleActive(context: Context): Int =
         if (aiBackend(context) != 0) aiIdleGpuMinutes(context) else aiIdleMinutes(context)
 

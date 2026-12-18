@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.0 (18.12)
+// Версия: 1.1 (18.12)
 
 import android.content.Context
 import android.os.Build
@@ -47,6 +47,13 @@ object NpuSupport {
     fun runtimeBundled(context: Context): Boolean =
         File(context.applicationInfo.nativeLibraryDir, DISPATCH_LIB).isFile
 
+    /** Имя библиотеки-компилятора: по ней обычная модель компилируется под NPU прямо на телефоне. */
+    const val COMPILER_LIB = "libLiteRtCompilerPlugin_MediaTek.so"
+
+    /** Компилятор для NPU лежит среди нативных библиотек приложения. */
+    fun compilerBundled(context: Context): Boolean =
+        File(context.applicationInfo.nativeLibraryDir, COMPILER_LIB).isFile
+
     /** Имя файла модели похоже на модель, скомпилированную под NPU MediaTek. */
     fun looksLikeNpuModel(name: String): Boolean {
         val n = name.lowercase()
@@ -66,8 +73,13 @@ object NpuSupport {
             lines += "Библиотека $DISPATCH_LIB не найдена среди нативных библиотек приложения: NPU не запустится."
         }
         if (!looksLikeNpuModel(modelName)) {
-            lines += "Имя «$modelName» не похоже на модель для NPU. Обычная Gemma на NPU не работает: нужен файл, " +
-                "скомпилированный заранее под ваш SoC (в имени обычно MediaTek_MT6897)."
+            lines += if (compilerBundled(context)) {
+                "Имя «$modelName» не похоже на модель, скомпилированную под NPU заранее. Попробую скомпилировать на " +
+                    "телефоне при первой загрузке: это может занять несколько минут и может не получиться."
+            } else {
+                "Имя «$modelName» не похоже на модель для NPU, а компилятора $COMPILER_LIB в приложении нет: нужен файл, " +
+                    "скомпилированный заранее под ваш SoC (в имени обычно MediaTek_MT6897)."
+            }
         }
         return lines.joinToString("\n")
     }
