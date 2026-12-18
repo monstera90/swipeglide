@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.0 (18.12)
+// Версия: 1.1 (18.12)
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
@@ -33,10 +33,16 @@ object NpuProbe {
         return "${file.name}|${file.length()}|${file.lastModified()}|$updated"
     }
 
-    /** `null` — NPU завёлся и ответил; иначе причина отказа по-русски. */
+    /** `null` — NPU завёлся и ответил; иначе причина отказа по-русски (и сохранён отчёт, см. [NpuCrashReport]). */
     fun run(context: Context, modelPath: String, cache: String): String? {
-        val app = context.applicationContext
         val started = System.currentTimeMillis()
+        val problem = probe(context, modelPath, cache, started) ?: return null
+        NpuCrashReport.save(context.applicationContext, problem, modelPath, started)
+        return problem
+    }
+
+    private fun probe(context: Context, modelPath: String, cache: String, started: Long): String? {
+        val app = context.applicationContext
         val connected = CountDownLatch(1)
         var service: IBinder? = null
         val connection = object : ServiceConnection {

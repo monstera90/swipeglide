@@ -1,8 +1,11 @@
 package com.swipeglide
-// Версия: 2.13 (18.12)
+// Версия: 2.14 (18.12)
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
@@ -19,6 +22,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 /**
  * Полноэкранная вкладка «Нейросеть»: модель, стиль, продолжение, производительность и поле для пробы.
@@ -29,6 +33,7 @@ class AiModelActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var column: LinearLayout
     private lateinit var gpuStatus: TextView
+    private lateinit var reportBox: LinearLayout
     private lateinit var idleBox: LinearLayout
     private lateinit var status: TextView
     private lateinit var choose: Button
@@ -114,6 +119,33 @@ class AiModelActivity : Activity() {
             buildIdle()
         }
         gpuStatus = note("")
+
+        // Отчёт об отказе NPU: появляется, когда проверка NPU не прошла (NpuCrashReport.save).
+        reportBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        reportBox.addView(TextView(this).apply {
+            text = "Отчёт об отказе NPU сохранён: в нём устройство, библиотеки и запись системы о падении. " +
+                "Отправьте его, чтобы разобраться в причине."
+            textSize = 14f
+            setPadding(0, 0, 0, dp(6))
+        })
+        reportBox.addView(Button(this).apply {
+            text = "Поделиться отчётом"
+            setOnClickListener {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, "swipeglide: отчёт об отказе NPU")
+                    .putExtra(Intent.EXTRA_TEXT, NpuCrashReport.read(this@AiModelActivity))
+                runCatching { startActivity(Intent.createChooser(send, "Отправить отчёт")) }
+            }
+        })
+        reportBox.addView(Button(this).apply {
+            text = "Скопировать отчёт"
+            setOnClickListener {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("swipeglide NPU", NpuCrashReport.read(this@AiModelActivity)))
+                Toast.makeText(this@AiModelActivity, "Отчёт скопирован", Toast.LENGTH_SHORT).show()
+            }
+        })
+        column.addView(reportBox)
 
         header("Держать модель в памяти")
         note("Дольше — быстрее повторные запросы, но память занята.")
@@ -230,6 +262,7 @@ class AiModelActivity : Activity() {
         }
         gpuStatus.text = if (mode == Prefs.AI_NPU) "$state\n${NpuSupport.hints(this, ModelStore.name(this))}".trim() else state
         gpuStatus.visibility = if (gpuStatus.text.isEmpty()) View.GONE else View.VISIBLE
+        reportBox.visibility = if (NpuCrashReport.exists(this)) View.VISIBLE else View.GONE
 
         val models = ModelStore.list(this)
         val active = ModelStore.active(this)
