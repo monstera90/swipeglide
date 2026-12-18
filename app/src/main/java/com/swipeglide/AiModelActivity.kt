@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.8 (18.12)
+// Версия: 2.9 (18.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -136,7 +136,7 @@ class AiModelActivity : Activity() {
         minutes.forEach { value ->
             group.addView(RadioButton(this).apply {
                 id = View.generateViewId()
-                text = if (gpu && value == 1) "1 мин\nНа GPU недоступно: его загрузка дорогая." else "$value мин"
+                text = "$value мин"
                 textSize = 15f
                 isEnabled = !(gpu && value == 1)
                 setPadding(dp(8), dp(8), 0, dp(8))
