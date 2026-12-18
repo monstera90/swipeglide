@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.7 (18.12)
+// Версия: 2.8 (18.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -32,8 +32,17 @@ interface TextFixBackend : AutoCloseable {
 /** Ответ на «✍»; [continued] — модель дописывала сам текст автора, а не отвечала отдельной репликой. */
 class TaskReply(val text: String, val continued: Boolean)
 
-/** Локальная модель .litertlm на LiteRT-LM. Конструктор загружает её в память. */
-class LiteRtBackend(private val context: Context, modelPath: String, allowAccel: Boolean = true) : TextFixBackend {
+/**
+ * Локальная модель .litertlm на LiteRT-LM. Конструктор загружает её в память. [mode]: 0 — CPU, 1 — GPU, 2 — NPU
+ * (по умолчанию выбранный в настройках). [cpuFallback] ложно — не откатываться на CPU, а бросить ошибку (так грузится GPU
+ * в фоне: CPU-движок у авто-режима уже есть).
+ */
+class LiteRtBackend(
+    private val context: Context,
+    modelPath: String,
+    mode: Int = Prefs.aiBackend(context),
+    private val cpuFallback: Boolean = true,
+) : TextFixBackend {
 
     /** На чём модель действительно считается: 0 — CPU (в том числе после отката), 1 — GPU, 2 — NPU. */
     var accelerator = 0
@@ -44,7 +53,7 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowAccel:
 
     private val engine: Engine = run {
         val cache = context.cacheDir.path
-        when (if (allowAccel) Prefs.aiBackend(context) else 0) {
+        when (mode) {
             1 -> startAccelerated(1, "GPU", modelPath, cache) { Backend.GPU() }
             2 -> startAccelerated(2, "NPU", modelPath, cache) {
                 // Библиотеки NPU приложение везёт с собой (litert-npu-runtime-mediatek), движок ищет их в этой папке.
@@ -57,14 +66,20 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowAccel:
     /**
      * GPU и NPU есть не на всяком устройстве: не завёлся — считаем на CPU, но причину запоминаем и показываем
      * на экране «Нейросеть», иначе отказ неотличим от того, что он просто не включался.
+     * Драйвер NPU может оборвать весь процесс (SIGSEGV), а это не перехватить. Поэтому NPU сначала пробуется в отдельном
+     * процессе ([NpuProbe]): упал он — упала проверка, а не клавиатура. Плюс сторож в настройках на случай падения позже.
      */
     private fun startAccelerated(code: Int, label: String, path: String, cache: String, make: () -> Backend): Engine {
-        var failure = ""
-        if (code == 2 && Prefs.npuGuard(context)) {
-            // Прошлый запуск на NPU оборвал процесс (сбой драйвера, не перехватывается): второй раз не рискуем.
-            failure = "в прошлый раз запуск на NPU оборвал процесс (сбой драйвера), повторно не пробую; " +
-                "выберите NPU заново, чтобы попробовать ещё раз"
-        } else {
+        var failure: String? = null
+        if (code == 2) {
+            failure = if (Prefs.npuGuard(context)) {
+                "в прошлый раз NPU оборвал процесс (сбой драйвера), повторно не пробую; " +
+                    "выберите NPU заново, чтобы попробовать ещё раз"
+            } else {
+                probeNpu(path, cache)
+            }
+        }
+        if (failure == null) {
             if (code == 2) Prefs.setNpuGuard(context, true)
             try {
                 val engine = start(path, make(), cache)
@@ -77,6 +92,7 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowAccel:
             }
         }
         Prefs.setAiAccelStatus(context, "$label не запустился: $failure")
+        if (!cpuFallback) error("$label не запустился: $failure")
         return try {
             start(path, Backend.CPU(), cache)
         } catch (e: Throwable) {
@@ -84,6 +100,18 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowAccel:
             if (code == 2) error("NPU не запустился ($failure); на CPU эта модель не работает: ${reason(e)}")
             throw e
         }
+    }
+
+    /** `null` — NPU в отдельном процессе завёлся (или уже проверялся для этой модели), иначе причина. */
+    private fun probeNpu(path: String, cache: String): String? {
+        val signature = NpuProbe.signature(context, path)
+        if (Prefs.npuProbeOk(context) == signature) return null
+        val problem = NpuProbe.run(context, path, cache)
+        if (problem == null) {
+            Prefs.setNpuProbeOk(context, signature)
+            return null
+        }
+        return "проверка в отдельном процессе не пройдена: $problem"
     }
 
     private fun reason(e: Throwable): String =
@@ -206,7 +234,7 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowAccel:
 
     override fun close() = engine.close()
 
-    private companion object {
+    companion object {
         // Запрос и ответ вместе. Без ограничения движок резервирует контекст на всю длину, заложенную в модели,
         // а на GPU это заметно замедляет каждый запрос. Текст до AI_MAX_CHARS знаков + промпт + ответ укладываются.
         const val MAX_TOKENS = 3072

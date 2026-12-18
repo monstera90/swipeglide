@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Версия: 1.10 (18.12) -->
+<!-- Версия: 1.11 (18.12) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Самообновление: проверка релиза на GitHub и установка скачанного APK -->
@@ -112,6 +112,12 @@
         <uses-native-library android:name="libneuronusdk_adapter.9.mtk.so" android:required="false" />
         <uses-native-library android:name="libneuronusdk_adapter.10.mtk.so" android:required="false" />
         <uses-native-library android:name="libneuron_sys_util.mtk.so" android:required="false" />
+
+        <!-- Проверка NPU в отдельном процессе: драйвер NPU может оборвать процесс (SIGSEGV), пусть падает не клавиатура -->
+        <service
+            android:name=".NpuProbeService"
+            android:exported="false"
+            android:process=":npuprobe" />
 
         <!-- Сама клавиатура -->
         <service

@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.12 (18.12)
+// Версия: 2.13 (18.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -93,17 +93,23 @@ class AiModelActivity : Activity() {
 
         header("Где считать")
         note("Если GPU или NPU не заведётся, модель сама пересчитается на CPU, а причина отказа появится ниже.")
+        // Порядок на экране не совпадает с кодами в Prefs (NPU — 2, «Авто» — 3): «Авто» стоит рядом с CPU и GPU.
+        val order = listOf(0, 1, Prefs.AI_AUTO, Prefs.AI_NPU)
         options(
             listOf(
                 AiStyles.Option("CPU", "Работает везде, медленнее всего."),
                 AiStyles.Option("GPU", "Быстрее, но работает не на всех устройствах."),
-                AiStyles.Option("NPU", "Нейропроцессор MediaTek (например, POCO X6 Pro): экономит заряд и греет меньше. " +
-                    "Лучше всего модель .litertlm, скомпилированная заранее под ваш SoC; обычную модель приложение попробует " +
-                    "скомпилировать на телефоне при первой загрузке (долго, не гарантировано)."),
+                AiStyles.Option("Автоматически выбирать между CPU и GPU",
+                    "Первый запрос обрабатывается на CPU, поскольку GPU дольше загружается. Пока он считает, GPU " +
+                        "грузится в фоне; последующие запросы обрабатываются на GPU."),
+                AiStyles.Option("NPU", "Нейропроцессор MediaTek (например, POCO X6 Pro). Лучше всего модель .litertlm, " +
+                    "скомпилированная заранее под ваш SoC; обычную модель приложение попробует скомпилировать на телефоне " +
+                    "при первой загрузке (долго, не гарантировано). NPU сперва пробуется в отдельном процессе: " +
+                    "если драйвер упадёт, клавиатура останется."),
             ),
-            Prefs.aiBackend(this),
+            order.indexOf(Prefs.aiBackend(this)).coerceAtLeast(0),
         ) {
-            Prefs.setAiBackend(this, it)
+            Prefs.setAiBackend(this, order[it])
             AiFixer.unload()
             buildIdle()
         }
@@ -212,14 +218,17 @@ class AiModelActivity : Activity() {
     private fun update() {
         val mode = Prefs.aiBackend(this)
         val accel = Prefs.aiAccelStatus(this)
-        val label = if (mode == 2) "NPU" else "GPU"
+        val auto = mode == Prefs.AI_AUTO
+        val label = if (mode == Prefs.AI_NPU) "NPU" else "GPU"
         val state = when {
             mode == 0 -> ""
-            accel == "ok" -> "$label работает."
-            accel.isEmpty() -> "$label включён: проверится при первом запросе к модели."
+            accel == "ok" -> if (auto) "Авто: сейчас считает GPU." else "$label работает."
+            accel.isEmpty() ->
+                if (auto) "Авто: первый запрос посчитается на CPU, GPU тем временем загрузится в фоне."
+                else "$label включён: проверится при первом запросе к модели."
             else -> "$accel\nСчитаю на CPU."
         }
-        gpuStatus.text = if (mode == 2) "$state\n${NpuSupport.hints(this, ModelStore.name(this))}".trim() else state
+        gpuStatus.text = if (mode == Prefs.AI_NPU) "$state\n${NpuSupport.hints(this, ModelStore.name(this))}".trim() else state
         gpuStatus.visibility = if (gpuStatus.text.isEmpty()) View.GONE else View.VISIBLE
 
         val models = ModelStore.list(this)

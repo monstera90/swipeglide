@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.10 (18.12)
+// Версия: 1.11 (18.12)
 
 import android.content.Context
 import android.os.Handler
@@ -11,10 +11,21 @@ import java.util.concurrent.TimeUnit
 /**
  * Ленивая загрузка модели и выгрузка после простоя (время задаётся в настройках). Вся работа с моделью идёт в одном
  * фоновом потоке; [fix], [unload] и [busy] используются только из главного.
+ *
+ * Авто-режим ([Prefs.AI_AUTO]): первый запрос считается на CPU, потому что GPU грузится долго; пока CPU считает, GPU
+ * грузится в фоне (отдельный поток [loader]). Когда он готов, следующие запросы идут на нём, а CPU-движок выгружается.
+ * Не завёлся GPU — остаёмся на CPU до выгрузки.
  */
 object AiFixer {
     private val worker = Executors.newSingleThreadScheduledExecutor()
+    private val loader = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+
+    // Фоновая загрузка GPU в авто-режиме: общее для worker и loader, под lock.
+    private val lock = Any()
+    private var warm: LiteRtBackend? = null
+    private var warmPath: String? = null
+    private var generation = 0
 
     // Только в потоке worker (loaded читается и из главного).
     private var backend: TextFixBackend? = null
@@ -60,37 +71,80 @@ object AiFixer {
             idle?.cancel(false)
             // Throwable: сюда же попадают нехватка памяти и отсутствие библиотеки для процессора.
             val result = runCatching {
+                val mode = Prefs.aiBackend(context)
+                val auto = mode == Prefs.AI_AUTO
                 val path = ModelStore.file(context).path
                 // Выбрали другую модель: прежнюю выгружаем, грузим новую.
                 if (backend != null && loadedPath != path) close()
-                val model = backend ?: LiteRtBackend(context, path).also {
+                if (auto) adoptWarm(path)
+                val model = backend ?: LiteRtBackend(context, path, if (auto) Prefs.AI_CPU else mode).also {
                     backend = it
                     loadedPath = path
                     loaded = true
                 }
+                // CPU уже готов и сейчас начнёт считать: самое время грузить GPU в фоне.
+                if (auto && model is LiteRtBackend && !model.accelerated) startWarming(context, path)
+                // Падение драйвера NPU посреди расчёта не перехватить: метка остаётся, и NPU больше не пробуется.
+                val guardNpu = model is LiteRtBackend && model.accelerator == 2
+                if (guardNpu) Prefs.setNpuGuard(context, true)
                 try {
-                    job(model).also { if (model is LiteRtBackend && model.accelerated) Prefs.setAiAccelStatus(context, "ok") }
-                } catch (e: Throwable) {
-                    // GPU или NPU мог собрать движок, но упасть на первом же расчёте: тогда пробуем ещё раз на CPU.
-                    if (model !is LiteRtBackend || !model.accelerated) throw e
-                    // Наши собственные отказы («модель ответила не по делу») — не вина ускорителя.
-                    if (e is IllegalStateException && e.message?.any { it in 'а'..'я' } == true) throw e
-                    val label = if (model.accelerator == 2) "NPU" else "GPU"
-                    Prefs.setAiAccelStatus(context, "$label не посчитал: " +
-                        (e.message ?: e.javaClass.simpleName).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(300))
-                    close()
-                    val cpu = LiteRtBackend(context, path, allowAccel = false).also {
-                        backend = it
-                        loadedPath = path
-                        loaded = true
+                    try {
+                        job(model).also { if (model is LiteRtBackend && model.accelerated) Prefs.setAiAccelStatus(context, "ok") }
+                    } catch (e: Throwable) {
+                        // GPU или NPU мог собрать движок, но упасть на первом же расчёте: тогда пробуем ещё раз на CPU.
+                        if (model !is LiteRtBackend || !model.accelerated) throw e
+                        // Наши собственные отказы («модель ответила не по делу») — не вина ускорителя.
+                        if (e is IllegalStateException && e.message?.any { it in 'а'..'я' } == true) throw e
+                        val label = if (model.accelerator == 2) "NPU" else "GPU"
+                        Prefs.setAiAccelStatus(context, "$label не посчитал: " +
+                            (e.message ?: e.javaClass.simpleName).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(300))
+                        close()
+                        // В авто-режиме GPU больше не пробуем до выгрузки: отметка о попытке сохраняется.
+                        if (auto) synchronized(lock) { warmPath = path }
+                        val cpu = LiteRtBackend(context, path, Prefs.AI_CPU).also {
+                            backend = it
+                            loadedPath = path
+                            loaded = true
+                        }
+                        job(cpu)
                     }
-                    job(cpu)
+                } finally {
+                    if (guardNpu) Prefs.setNpuGuard(context, false)
                 }
             }
             idle = worker.schedule({ close() }, Prefs.aiIdleActive(context).toLong(), TimeUnit.MINUTES)
             main.post {
                 busy = false
                 done(result)
+            }
+        }
+    }
+
+    /** Авто-режим: если GPU в фоне загрузился, переходим на него, а CPU-движок выгружаем. Только из worker. */
+    private fun adoptWarm(path: String) {
+        val ready = synchronized(lock) {
+            val w = warm
+            if (w != null && warmPath == path) w.also { warm = null } else null
+        } ?: return
+        if (backend !== ready) runCatching { backend?.close() }
+        backend = ready
+        loadedPath = path
+        loaded = true
+    }
+
+    /** Авто-режим: начать загрузку GPU в фоне (один раз на модель до выгрузки). */
+    private fun startWarming(context: Context, path: String) {
+        val gen = synchronized(lock) {
+            if (warmPath == path) return
+            warmPath = path
+            generation
+        }
+        loader.execute {
+            // Без отката на CPU: CPU-движок у авто-режима уже есть. Причина отказа GPU пишется в статус внутри.
+            val gpu = runCatching { LiteRtBackend(context, path, 1, cpuFallback = false) }.getOrNull()
+            synchronized(lock) {
+                if (gpu != null && gen == generation && warmPath == path) warm = gpu
+                else if (gpu != null) runCatching { gpu.close() }
             }
         }
     }
@@ -108,6 +162,13 @@ object AiFixer {
         backend = null
         loadedPath = null
         loaded = false
+        // Загрузка GPU, что ещё идёт в фоне, закончится впустую: её результат отбросит новое поколение.
+        synchronized(lock) {
+            generation++
+            warm?.let { runCatching { it.close() } }
+            warm = null
+            warmPath = null
+        }
     }
 
     // Убираем кавычки вокруг ответа и отбрасываем пустой или явно «разговорчивый» ответ.
