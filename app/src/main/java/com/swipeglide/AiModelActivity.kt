@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.11 (18.12)
+// Версия: 2.12 (18.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -211,13 +211,13 @@ class AiModelActivity : Activity() {
 
     private fun update() {
         val mode = Prefs.aiBackend(this)
-        val status = Prefs.aiAccelStatus(this)
+        val accel = Prefs.aiAccelStatus(this)
         val label = if (mode == 2) "NPU" else "GPU"
         val state = when {
             mode == 0 -> ""
-            status == "ok" -> "$label работает."
-            status.isEmpty() -> "$label включён: проверится при первом запросе к модели."
-            else -> "$status\nСчитаю на CPU."
+            accel == "ok" -> "$label работает."
+            accel.isEmpty() -> "$label включён: проверится при первом запросе к модели."
+            else -> "$accel\nСчитаю на CPU."
         }
         gpuStatus.text = if (mode == 2) "$state\n${NpuSupport.hints(this, ModelStore.name(this))}".trim() else state
         gpuStatus.visibility = if (gpuStatus.text.isEmpty()) View.GONE else View.VISIBLE
