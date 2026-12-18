@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.7 (17.12)
+// Версия: 1.8 (18.12)
 
 import android.content.Context
 import android.os.Handler
@@ -68,7 +68,23 @@ object AiFixer {
                     loadedPath = path
                     loaded = true
                 }
-                job(model)
+                try {
+                    job(model).also { if (model is LiteRtBackend && model.usingGpu) Prefs.setAiGpuStatus(context, "ok") }
+                } catch (e: Throwable) {
+                    // GPU мог собрать движок, но упасть на первом же расчёте: тогда пробуем ещё раз на CPU.
+                    if (model !is LiteRtBackend || !model.usingGpu) throw e
+                    // Наши собственные отказы («модель ответила не по делу») — не вина GPU.
+                    if (e is IllegalStateException && e.message?.any { it in 'а'..'я' } == true) throw e
+                    Prefs.setAiGpuStatus(context, "GPU не посчитал: " +
+                        (e.message ?: e.javaClass.simpleName).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(300))
+                    close()
+                    val cpu = LiteRtBackend(context, path, allowGpu = false).also {
+                        backend = it
+                        loadedPath = path
+                        loaded = true
+                    }
+                    job(cpu)
+                }
             }
             idle = worker.schedule({ close() }, Prefs.aiIdleMinutes(context).toLong(), TimeUnit.MINUTES)
             main.post {

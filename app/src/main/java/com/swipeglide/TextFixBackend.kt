@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.3 (17.12)
+// Версия: 2.4 (18.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -33,18 +33,28 @@ interface TextFixBackend : AutoCloseable {
 class TaskReply(val text: String, val continued: Boolean)
 
 /** Локальная модель .litertlm на LiteRT-LM. Конструктор загружает её в память. */
-class LiteRtBackend(private val context: Context, modelPath: String) : TextFixBackend {
+class LiteRtBackend(private val context: Context, modelPath: String, allowGpu: Boolean = true) : TextFixBackend {
+
+    /** Модель действительно считается на GPU (а не откатилась на CPU). */
+    var usingGpu = false
+        private set
 
     private val engine: Engine = run {
         val cache = context.cacheDir.path
-        if (Prefs.aiGpu(context)) {
-            // GPU есть не на всяком устройстве: не завёлся — считаем на CPU.
+        if (allowGpu && Prefs.aiGpu(context)) {
+            // GPU есть не на всяком устройстве: не завёлся — считаем на CPU, но причину запоминаем и показываем
+            // на экране «Нейросеть», иначе отказ GPU неотличим от того, что он просто не включался.
             runCatching { start(modelPath, Backend.GPU(), cache) }
+                .onSuccess { usingGpu = true }
+                .onFailure { Prefs.setAiGpuStatus(context, "GPU не запустился: ${reason(it)}") }
                 .getOrElse { start(modelPath, Backend.CPU(), cache) }
         } else {
             start(modelPath, Backend.CPU(), cache)
         }
     }
+
+    private fun reason(e: Throwable): String =
+        (e.message ?: e.javaClass.simpleName).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(300)
 
     private fun start(path: String, backend: Backend, cache: String): Engine {
         val engine = Engine(EngineConfig(modelPath = path, backend = backend, cacheDir = cache))

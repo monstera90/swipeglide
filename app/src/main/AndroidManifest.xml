@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Версия: 1.8 (17.12) -->
+<!-- Версия: 1.9 (18.12) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Самообновление: проверка релиза на GitHub и установка скачанного APK -->
@@ -91,9 +91,16 @@
             android:theme="@android:style/Theme.Material.Light.NoActionBar"
             android:windowSoftInputMode="stateHidden|adjustResize" />
 
-        <!-- Нужны только для расчёта нейросети на GPU -->
+        <!-- Нужны только для расчёта нейросети на GPU. С Android 12 приложение может открыть вендорскую
+             библиотеку, только если она объявлена здесь. Движок ищет OpenCL под разными именами: на Mali
+             (Poco, Xiaomi, MediaTek) драйвер часто лежит в libGLES_mali.so / libmali.so, а не в libOpenCL.so. -->
         <uses-native-library android:name="libvndksupport.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libGLES_mali.so" android:required="false" />
+        <uses-native-library android:name="libmali.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-car.so" android:required="false" />
+        <uses-native-library android:name="libPVROCL.so" android:required="false" />
 
         <!-- Сама клавиатура -->
         <service

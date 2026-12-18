@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.6 (17.12)
+// Версия: 2.7 (18.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -28,6 +28,7 @@ class AiModelActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var column: LinearLayout
+    private lateinit var gpuStatus: TextView
     private lateinit var status: TextView
     private lateinit var choose: Button
     private lateinit var modelsBox: LinearLayout
@@ -106,6 +107,8 @@ class AiModelActivity : Activity() {
             }
         })
 
+        gpuStatus = note("")
+
         header("Попробовать")
         column.addView(EditText(this).apply {
             hint = "Напишите здесь и нажмите «→», «✓», «:)», «↻» или «✍»"
@@ -174,6 +177,15 @@ class AiModelActivity : Activity() {
     }
 
     private fun update() {
+        val gpu = Prefs.aiGpuStatus(this)
+        gpuStatus.text = when {
+            !Prefs.aiGpu(this) -> ""
+            gpu == "ok" -> "GPU работает."
+            gpu.isEmpty() -> "GPU включён: проверится при первом запросе к модели."
+            else -> "$gpu\nСчитаю на CPU."
+        }
+        gpuStatus.visibility = if (gpuStatus.text.isEmpty()) View.GONE else View.VISIBLE
+
         val models = ModelStore.list(this)
         val active = ModelStore.active(this)
         val statusText = when {

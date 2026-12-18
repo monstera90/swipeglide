@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.12 (17.12)
+// Версия: 1.13 (18.12)
 
 import android.content.ComponentName
 import android.content.Context
@@ -81,7 +81,15 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("ai_gpu", false)
 
     fun setAiGpu(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("ai_gpu", enabled).apply()
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("ai_gpu", enabled).putString("ai_gpu_status", "").apply()
+    }
+
+    /** Чем кончился последний запуск модели на GPU: «ok» — считает на GPU, иначе причина отказа; пусто — ещё не пробовали. */
+    fun aiGpuStatus(context: Context): String =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("ai_gpu_status", "") ?: ""
+
+    fun setAiGpuStatus(context: Context, status: String) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString("ai_gpu_status", status).apply()
     }
 
     /** Стиль нейросети: 0 — как у автора, 1 — разговорный, 2 — официальный, 3 — литературный. */
