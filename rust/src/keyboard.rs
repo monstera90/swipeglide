@@ -1,4 +1,4 @@
-// Версия: 4.2 (18.12)
+// Версия: 4.3 (18.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -47,19 +47,22 @@
 //! В приложении содержимое панелей показывает меню над клавиатурой (Kotlin, `PanelOverlay`): сразу после
 //! открытия панели Kotlin вызывает `close_panels`, и клавиатура остаётся буквами.
 //!
-//! Крайняя справа кнопка ряда ИИ-кнопок переключает загруженные модели нейросети по кругу
-//! (`Effect::ModelNext`; сам круг считает Kotlin, а подпись «2/3» — номер модели и их число —
-//! приходит через `set_model`). Вторая справа — «≡»: она открывает выпадающее меню (`drop_open`) —
-//! ряд над дополнительным рядом, как у «Aa», но ровно по числу кнопок (`drop_items`): все кнопки меню
-//! настроек (палитра, режим, размер, настройки, обновление, слова) и стиль нейросети. Меню закрывается
-//! после любой кнопки; открытое оформление и выпадающее меню не бывают вместе. Палитра из меню
-//! открывается поверх клавиатуры, а «←» возвращает сразу на буквы.
+//! Крайняя справа кнопка ряда ИИ-кнопок (над «х» верхнего ряда букв) переключает стиль нейросети.
+//! Кнопки «≡» и переключения моделей стоят в ряду заглушек на раскладке знаков: «≡» — крайняя
+//! справа, переключение — левее неё. Модели переключаются по кругу (`Effect::ModelNext`; сам круг
+//! считает Kotlin, а подпись «2/3» — номер модели и их число — приходит через `set_model`).
+//! «≡» открывает выпадающее меню (`drop_open`) — ряд над рядом заглушек, как у «Aa», но ровно по
+//! числу кнопок (`drop_items`): все кнопки меню настроек (палитра, режим, размер, настройки,
+//! обновление, слова). Меню закрывается после любой кнопки. В плавающем режиме ряд тоже стоит над
+//! дополнительным рядом: панель на это время становится выше на один ряд (`strip_space`).
+//! Палитра из меню открывается поверх клавиатуры, а «←» возвращает на клавиатуру.
 //!
 //! Дополнительный ряд (ряд ИИ-кнопок) несёт и кнопки буфера обмена и частых фраз (шаблонов): они
 //! стоят в нём сразу после «:)» и нарисованы простыми контурными значками (`icons`). Нажатие
 //! открывает ту же панель, что и из меню, но «←» из неё возвращает прямо на клавиатуру
 //! (`panel_from_row`). Если ряд выключен, кнопки остаются в нижнем ряду меню, как раньше. На раскладке
-//! цифр и знаков вместо ряда ИИ-кнопок стоит пустой ряд — десять заглушек (`symbols_extra_row`).
+//! цифр и знаков вместо ряда ИИ-кнопок стоит ряд из десяти кнопок: восемь заглушек, переключение
+//! модели и «≡» (`symbols_extra_row`).
 //!
 //! Шаблоны: в нижнем ряду меню правее кнопки буфера стоит кнопка «📝». Она открывает панель
 //! шаблонов (`tmpl`) — такую же по виду, как буфер обмена: карточки в две колонки по пять рядов
@@ -507,19 +510,20 @@ impl Keyboard {
 
     /// Ряд над дополнительным рядом (оформление или выпадающее меню) вообще может быть показан.
     fn strip_allowed(&self) -> bool {
-        self.extra_row && !self.menu && !self.symbols && !self.resizing
+        self.extra_row && !self.menu && !self.resizing
     }
 
+    /// «Aa» есть только в ряду ИИ-кнопок на буквах; «≡» — только в ряду на раскладке знаков.
     fn format_shown(&self) -> bool {
-        self.format_open && self.strip_allowed()
+        self.format_open && self.strip_allowed() && !self.symbols
     }
 
     fn drop_shown(&self) -> bool {
         self.drop_open && self.strip_allowed()
     }
 
-    /// Кнопки выпадающего меню: все кнопки меню настроек («🎨», режим, «↕», «⚙», обновление, «📖»)
-    /// и стиль нейросети. «↕» в плавающем режиме нет, как и в самом меню.
+    /// Кнопки выпадающего меню: все кнопки меню настроек («🎨», режим, «↕», «⚙», обновление, «📖»).
+    /// «↕» в плавающем режиме нет, как и в самом меню.
     fn drop_items(&self) -> Vec<(&'static str, KeyKind)> {
         let mut items = vec![("", KeyKind::ColorOpen), ("", KeyKind::FloatToggle)];
         if !self.floating {
@@ -528,18 +532,21 @@ impl Keyboard {
         items.push(("⚙", KeyKind::SettingsOpen));
         items.push(("", KeyKind::UpdateOpen));
         items.push(("", KeyKind::WordsOpen));
-        items.push(("Стиль", KeyKind::AiStyle));
         items
     }
 
     /// Ряд из `count` клавиш шириной с клавишу ряда над кнопкой `anchor` дополнительного ряда:
-    /// стоит над кнопкой и не выходит за края клавиатуры. В плавающем режиме места над панелью
-    /// нет — ряд ложится на строку под дополнительным рядом.
+    /// стоит над кнопкой и не выходит за края клавиатуры. В плавающем режиме панель на это время
+    /// выше на один ряд (`strip_space`): ряд встаёт между ручкой и дополнительным рядом.
     fn strip_box(&self, anchor: KeyKind, count: usize) -> Option<Rect> {
         if self.width <= 0.0 || count == 0 {
             return None;
         }
-        let row = layout::extra_row();
+        let row = if self.symbols {
+            layout::symbols_extra_row()
+        } else {
+            layout::extra_row()
+        };
         let (ox, oy, kw) = self.board();
         let unit = kw / row.iter().map(|k| k.weight).sum::<f32>();
         let at = row.iter().position(|k| k.kind == anchor)?;
@@ -548,7 +555,7 @@ impl Keyboard {
         let span = (unit * count as f32).min(kw);
         let left = (center - span / 2.0).clamp(ox, ox + kw - span);
         let top = if self.floating {
-            oy + self.v_pad() + self.row_height()
+            oy - self.strip_space() + self.v_pad()
         } else {
             0.0
         };
@@ -796,6 +803,16 @@ impl Keyboard {
         }
     }
 
+    /// Место под открытый ряд кнопок над дополнительным рядом в плавающем режиме (px): панель
+    /// выше на один ряд. Без плавающего режима ряд занимает `tail_space`; 0 — ряда нет.
+    fn strip_space(&self) -> f32 {
+        if self.floating && (self.format_shown() || self.drop_shown()) {
+            self.row_height()
+        } else {
+            0.0
+        }
+    }
+
     /// Вкладка хвостика (видимая часть) в координатах view.
     fn tail_rect(&self) -> Option<Rect> {
         if !self.resizing {
@@ -856,7 +873,10 @@ impl Keyboard {
 
     /// Высота плавающей панели: ручка, ряды и отступы.
     fn float_total_h(&self) -> f32 {
-        self.float_handle_h() + self.row_height() * self.row_count() as f32 + self.v_pad() * 2.0
+        self.float_handle_h()
+            + self.strip_space()
+            + self.row_height() * self.row_count() as f32
+            + self.v_pad() * 2.0
     }
 
     /// Плавающая панель целиком (с ручкой) в координатах view; `None`, если режим выключен
@@ -906,7 +926,11 @@ impl Keyboard {
     /// Левый верхний угол, ширина клавиш: (x, y, ширина). Без плавающего режима — весь view.
     fn board(&self) -> (f32, f32, f32) {
         match self.panel_rect() {
-            Some(p) => (p.left, p.top + self.float_handle_h(), p.right - p.left),
+            Some(p) => (
+                p.left,
+                p.top + self.float_handle_h() + self.strip_space(),
+                p.right - p.left,
+            ),
             None => (0.0, self.tail_space(), self.width),
         }
     }
@@ -1803,7 +1827,7 @@ impl Keyboard {
         now: i64,
         fx: &mut Vec<Effect>,
     ) -> Outcome {
-        let space = self.tail_space();
+        let space = self.tail_space() + self.strip_space();
         let mut out = self.touch_keys(action, id, x, y, now, fx);
         let lifted = matches!(action, TouchAction::Up | TouchAction::Cancel);
         if self.format_close && lifted && self.pressed.is_empty() && self.glide.is_none() {
@@ -1818,7 +1842,7 @@ impl Keyboard {
             self.rebuild_rects();
             out.invalidate = true;
         }
-        if (self.tail_space() - space).abs() > f32::EPSILON {
+        if (self.tail_space() + self.strip_space() - space).abs() > f32::EPSILON {
             out.relayout = true;
         }
         out
@@ -2541,7 +2565,7 @@ impl Keyboard {
             }
             KeyKind::ColorOpen => {
                 // Меню не открыто: кнопка стоит в выпадающем меню, палитра встаёт поверх клавиатуры,
-                // а «←» вернёт сразу на буквы.
+                // а «←» вернёт сразу на клавиатуру.
                 if !self.menu {
                     self.menu = true;
                     self.panel_from_row = true;
@@ -2958,13 +2982,24 @@ mod tests {
     }
 
     #[test]
-    fn dropdown_style_button_cycles() {
+    fn style_button_in_the_ai_row_cycles() {
         let mut k = kb_lang(Lang::Ru);
         k.set_extra_row(true);
         for style in [1, 3, 2, 1] {
-            tap_kind(&mut k, KeyKind::MenuDrop);
             assert!(tap_kind(&mut k, KeyKind::AiStyle).contains(&Effect::AiStyle(style)));
         }
+    }
+
+    #[test]
+    fn style_button_stands_above_the_last_letter_of_the_top_row() {
+        let mut k = kb_lang(Lang::Ru);
+        k.set_extra_row(true);
+        let style = rect_of(&k, KeyKind::AiStyle);
+        let (x, _) = center(&k, "х");
+        assert!(style.left <= x && x <= style.right, "«Стиль» над «х»");
+        assert!(style.bottom <= k.rects.iter().find(|r| r.key.label == "х").unwrap().rect.top);
+        // «≡» и переключение модели в ряд ИИ-кнопок больше не попадают.
+        assert!(k.rects.iter().all(|r| !matches!(r.key.kind, KeyKind::MenuDrop | KeyKind::ModelNext)));
     }
 
     #[test]
@@ -4839,7 +4874,12 @@ mod tests {
             .filter(|r| r.key.kind == KeyKind::Stub)
             .map(|r| r.rect)
             .collect();
-        assert_eq!(stubs.len(), 10);
+        assert_eq!(stubs.len(), 8, "восемь заглушек, а правее — модель и «≡»");
+        let model = rect_of(&k, KeyKind::ModelNext);
+        let drop = rect_of(&k, KeyKind::MenuDrop);
+        assert!((model.top - row_top).abs() < 1e-3 && (drop.top - row_top).abs() < 1e-3);
+        assert!(stubs.iter().all(|s| s.right <= model.left + 1e-3));
+        assert!(model.right <= drop.left + 1e-3, "модель левее «≡», «≡» — самая правая");
         let digit = k.rects.iter().find(|r| r.key.label == "1").expect("цифры на месте").rect;
         for stub in &stubs {
             assert!((stub.top - row_top).abs() < 1e-3);
@@ -4896,18 +4936,22 @@ mod tests {
 
     // ------------------------------------------- крайняя кнопка ряда и выпадающее меню «≡»
 
+    /// Клавиатура на раскладке знаков с включённым дополнительным рядом: там стоят «≡» и модель.
     fn extra_kb() -> Keyboard {
         let mut k = kb_lang(Lang::Ru);
         k.set_extra_row(true);
+        tap_kind(&mut k, KeyKind::ToSymbols);
         k
     }
 
     #[test]
-    fn model_button_is_the_last_one_and_asks_for_the_next_model() {
+    fn model_button_is_left_of_the_dropdown_one_and_asks_for_the_next_model() {
         let mut k = extra_kb();
         let model = rect_of(&k, KeyKind::ModelNext);
         let drop = rect_of(&k, KeyKind::MenuDrop);
-        assert!(model.left >= drop.right, "«Модель» правее «≡»");
+        assert!(model.right <= drop.left + 1e-3, "модель левее «≡»");
+        assert!((model.right - drop.left).abs() < 20.0, "они соседние");
+        assert!(drop.right >= k.width - 20.0, "«≡» — самая правая");
         assert!(tap_kind(&mut k, KeyKind::ModelNext).contains(&Effect::ModelNext));
         // Эффект не зависит от числа моделей: считает по кругу Kotlin.
         k.set_model(0, 3);
@@ -4921,13 +4965,13 @@ mod tests {
             let kr = k.rects.iter().find(|r| r.key.kind == KeyKind::ModelNext).unwrap();
             k.label_for(&kr.key)
         };
-        assert_eq!(label(&k), "Модель");
+        assert_eq!(label(&k), "Мод.");
         k.set_model(1, 3);
         assert_eq!(label(&k), "2/3");
         k.set_model(7, 3);
         assert_eq!(label(&k), "3/3", "номер не больше числа моделей");
         k.set_model(0, 0);
-        assert_eq!(label(&k), "Модель");
+        assert_eq!(label(&k), "Мод.");
     }
 
     #[test]
@@ -4946,7 +4990,6 @@ mod tests {
             KeyKind::SettingsOpen,
             KeyKind::UpdateOpen,
             KeyKind::WordsOpen,
-            KeyKind::AiStyle,
         ];
         let rects: Vec<Rect> = kinds.iter().map(|&kind| rect_of(&k, kind)).collect();
         for r in &rects {
@@ -4959,7 +5002,7 @@ mod tests {
         }
         let (first, last) = (rects[0], rects[rects.len() - 1]);
         assert!(first.left >= 0.0 && last.right <= k.width + 1e-3);
-        let key_w = rect_of(&k, KeyKind::AiFix).right - rect_of(&k, KeyKind::AiFix).left;
+        let key_w = button.right - button.left;
         assert!(last.right - first.left < key_w * 9.0, "не на весь ряд");
         // Меню прижато к кнопке «≡»: она под одной из кнопок меню.
         assert!(rects.iter().any(|r| r.left <= button.center_x() && button.center_x() <= r.right));
@@ -4972,6 +5015,38 @@ mod tests {
         tap_kind(&mut k, KeyKind::MenuDrop);
         assert!(k.rects.iter().any(|r| r.key.kind == KeyKind::SettingsOpen));
         assert!(k.rects.iter().all(|r| r.key.kind != KeyKind::ResizeOpen));
+    }
+
+    #[test]
+    fn dropdown_in_floating_mode_stands_above_the_extra_row_inside_the_panel() {
+        let mut k = extra_kb();
+        k.set_screen_height(2000);
+        k.set_floating(true);
+        let h = k.height_px() as f32;
+        k.resize(1000.0, h);
+        let before = k.panel_rect().unwrap();
+        let row_h = k.row_height();
+        assert!(tap_key(&mut k, KeyKind::MenuDrop).relayout, "панель выросла — окно надо пересчитать");
+        let after = k.panel_rect().unwrap();
+        let grown = (after.bottom - after.top) - (before.bottom - before.top);
+        assert!((grown - row_h).abs() < 1e-2, "панель выше ровно на один ряд");
+        let button = rect_of(&k, KeyKind::MenuDrop);
+        let inner_top = after.top + k.float_handle_h();
+        for kind in [
+            KeyKind::ColorOpen,
+            KeyKind::FloatToggle,
+            KeyKind::SettingsOpen,
+            KeyKind::UpdateOpen,
+            KeyKind::WordsOpen,
+        ] {
+            let r = rect_of(&k, kind);
+            assert!(r.bottom <= button.top + 1e-3, "ряд над дополнительным рядом, а не под ним");
+            assert!(r.top >= inner_top - 1e-3, "внутри панели, под ручкой");
+        }
+        // Закрыли — панель снова обычной высоты.
+        assert!(tap_key(&mut k, KeyKind::MenuDrop).relayout);
+        let closed = k.panel_rect().unwrap();
+        assert!(((closed.bottom - closed.top) - (before.bottom - before.top)).abs() < 1e-2);
     }
 
     #[test]
@@ -5003,23 +5078,24 @@ mod tests {
         tap_kind(&mut k, KeyKind::MenuDrop);
         assert!(!k.drop_open && k.height_px() == closed);
         tap_kind(&mut k, KeyKind::MenuDrop);
-        tap(&mut k, "а");
+        tap(&mut k, "1");
         assert!(!k.drop_open && k.height_px() == closed);
     }
 
     #[test]
     fn dropdown_and_format_row_never_stand_together() {
         let mut k = extra_kb();
-        tap_kind(&mut k, KeyKind::FormatOpen);
-        assert!(k.format_open);
         tap_kind(&mut k, KeyKind::MenuDrop);
         assert!(k.drop_open && !k.format_open);
+        // «ABC» закрывает выпадающее меню; «Aa» открывает ряд оформления на буквах.
+        tap_kind(&mut k, KeyKind::ToLetters);
+        assert!(!k.drop_open);
         tap_kind(&mut k, KeyKind::FormatOpen);
         assert!(k.format_open && !k.drop_open);
     }
 
     #[test]
-    fn dropdown_palette_back_returns_straight_to_letters() {
+    fn dropdown_palette_back_returns_straight_to_the_keyboard() {
         let mut k = extra_kb();
         tap_kind(&mut k, KeyKind::MenuDrop);
         tap_kind(&mut k, KeyKind::ColorOpen);

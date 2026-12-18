@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 4.7 (18.12)
+// Версия: 4.8 (18.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -629,7 +629,7 @@ class SwipeGlideService : InputMethodService() {
     fun onAiRewrite() {
         val style = Prefs.aiStyle(this)
         if (style == 0) {
-            showToast("Сначала выберите стиль: кнопка «≡» → «Стиль».", long = false)
+            showToast("Сначала выберите стиль: кнопка «Стиль» в верхнем ряду над «х».", long = false)
             return
         }
         if (!aiReady()) return

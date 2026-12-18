@@ -1,4 +1,4 @@
-// Версия: 2.3 (18.12)
+// Версия: 2.4 (18.12)
 //! Раскладки клавиатуры.
 
 /// Язык раскладки. Код (`code`) общий с Kotlin: 0 — русский, 1 — English.
@@ -101,11 +101,11 @@ pub enum KeyKind {
     AiTask,
     /// Кнопка «🙂»: расставить смайлики в тексте поля.
     AiEmoji,
-    /// Дополнительный ряд: переключить стиль нейросети по кругу (кнопка лежит в выпадающем меню).
+    /// Дополнительный ряд, крайняя справа (над «х»): переключить стиль нейросети по кругу.
     AiStyle,
-    /// Дополнительный ряд, крайняя справа: переключить загруженную модель нейросети по кругу.
+    /// Ряд заглушек на раскладке знаков, вторая справа: переключить загруженную модель по кругу.
     ModelNext,
-    /// Дополнительный ряд, вторая справа: выпадающее меню с кнопками меню настроек.
+    /// Ряд заглушек на раскладке знаков, крайняя справа: выпадающее меню с кнопками меню настроек.
     MenuDrop,
     /// Дополнительный ряд: пока не занятая кнопка.
     Stub,
@@ -182,10 +182,10 @@ fn bottom_row(toggle_label: &str, toggle_kind: KeyKind) -> Vec<Key> {
 
 /// Дополнительный ряд над клавиатурой: столько кнопок, сколько в верхнем ряду русской раскладки.
 /// Слева — экран нейросети, продолжение, исправление и смайлики; следом буфер обмена и частые
-/// фразы (шаблоны) и «Aa»; дальше переписать и дописать задачу. Вторая справа — «≡»: выпадающее
-/// меню с кнопками меню настроек (палитра, режим, размер, настройки, обновление, слова) и стилем
-/// нейросети. Крайняя справа (она чуть шире: на ней номер модели) переключает загруженные модели
-/// нейросети по кругу.
+/// фразы (шаблоны) и «Aa»; дальше переписать и дописать задачу. Крайняя справа кнопка (над «х»
+/// верхнего ряда букв) переключает стиль нейросети по кругу; перед ней — свободная заглушка.
+/// Кнопки «≡» и переключения модели живут не здесь, а в ряду заглушек на раскладке знаков
+/// (`symbols_extra_row`).
 pub fn extra_row() -> Vec<Key> {
     vec![
         Key::new("AI", KeyKind::AiOpen, 1.0),
@@ -199,16 +199,20 @@ pub fn extra_row() -> Vec<Key> {
         Key::new("Aa", KeyKind::FormatOpen, 1.0),
         Key::new("↻", KeyKind::AiRewrite, 1.0),
         Key::new("✍", KeyKind::AiTask, 1.0),
-        Key::new("≡", KeyKind::MenuDrop, 1.0),
-        Key::new("Модель", KeyKind::ModelNext, 1.4),
+        Key::new("", KeyKind::Stub, 1.0),
+        Key::new("Стиль", KeyKind::AiStyle, 1.0),
     ]
 }
 
 /// Дополнительный ряд на раскладке цифр и знаков (вместо ряда ИИ-кнопок):
-/// столько заглушек, сколько кнопок в верхнем ряду с цифрами. Что на них будет — решит автор.
+/// столько кнопок, сколько в верхнем ряду с цифрами. Крайняя справа — «≡» (выпадающее меню с
+/// кнопками меню настроек), левее неё — переключение модели нейросети; остальные — заглушки.
 pub fn symbols_extra_row() -> Vec<Key> {
     let count = symbols()[0].len();
-    vec![Key::new("", KeyKind::Stub, 1.0); count]
+    let mut row = vec![Key::new("", KeyKind::Stub, 1.0); count - 2];
+    row.push(Key::new("Мод.", KeyKind::ModelNext, 1.0));
+    row.push(Key::new("≡", KeyKind::MenuDrop, 1.0));
+    row
 }
 
 /// Буквы выбранного языка. Четыре ряда; последний — служебный (символы, запятая, пробел, точка, Enter).
@@ -372,20 +376,27 @@ mod tests {
     }
 
     #[test]
-    fn extra_row_ends_with_dropdown_and_model_buttons() {
+    fn extra_row_ends_with_the_style_button_above_the_last_letter() {
         let row = extra_row();
         let n = row.len();
-        assert_eq!(row[n - 1].kind, KeyKind::ModelNext);
-        assert_eq!(row[n - 2].kind, KeyKind::MenuDrop);
-        assert!(row[n - 1].weight > row[n - 2].weight);
+        assert_eq!(row[n - 1].kind, KeyKind::AiStyle);
+        assert!(row.iter().all(|k| k.kind != KeyKind::MenuDrop && k.kind != KeyKind::ModelNext));
+        // Ширина ряда такая же, как у верхнего ряда русских букв: «Стиль» стоит над «х».
+        let top = letters(Lang::Ru).remove(0);
+        assert_eq!(n, top.len());
+        assert!((sum(&row) - sum(&top)).abs() < 1e-4);
+        assert_eq!(top[n - 1].label, "х");
     }
 
     #[test]
-    fn symbols_extra_row_has_as_many_stubs_as_the_digit_row() {
+    fn symbols_extra_row_has_stubs_then_model_and_dropdown_buttons() {
         let row = symbols_extra_row();
-        assert_eq!(row.len(), symbols()[0].len());
-        assert_eq!(row.len(), 10);
-        assert!(row.iter().all(|k| k.kind == KeyKind::Stub));
+        let n = row.len();
+        assert_eq!(n, symbols()[0].len());
+        assert_eq!(n, 10);
+        assert_eq!(row[n - 1].kind, KeyKind::MenuDrop);
+        assert_eq!(row[n - 2].kind, KeyKind::ModelNext);
+        assert!(row[..n - 2].iter().all(|k| k.kind == KeyKind::Stub));
         assert!((sum(&row) - 10.0).abs() < 1e-4);
     }
 }
