@@ -4,7 +4,6 @@ package com.swipeglide
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -64,7 +63,7 @@ object AiFixer {
                 val path = ModelStore.file(context).path
                 // Выбрали другую модель: прежнюю выгружаем, грузим новую.
                 if (backend != null && loadedPath != path) close()
-                val model = backend ?: open(context, path).also {
+                val model = backend ?: LiteRtBackend(context, path).also {
                     backend = it
                     loadedPath = path
                     loaded = true
@@ -96,40 +95,6 @@ object AiFixer {
                 done(result)
             }
         }
-    }
-
-    /**
-     * Открывает модель. Если включён GPU и на этом телефоне он ещё не проверялся, один раз сравнивает скорость
-     * GPU и CPU и дальше пользуется более быстрым: GPU не может оказаться медленнее CPU (на ряде Mali это бывает).
-     */
-    private fun open(context: Context, path: String): LiteRtBackend {
-        if (!Prefs.aiGpu(context)) return LiteRtBackend(context, path, allowGpu = false)
-        val key = File(path).let { it.name + ":" + it.length() }
-        when (Prefs.aiGpuFaster(context, key)) {
-            true -> return LiteRtBackend(context, path)
-            false -> return LiteRtBackend(context, path, allowGpu = false)
-            null -> Unit
-        }
-        val gpu = LiteRtBackend(context, path)
-        if (!gpu.usingGpu) return gpu // GPU не завёлся: причина уже записана, считаем на CPU
-        val gpuMs = runCatching { gpu.benchmark() }.getOrNull()
-        runCatching { gpu.close() }
-        if (gpuMs == null) {
-            Prefs.setAiGpuStatus(context, "GPU не прошёл проверку скорости")
-            Prefs.setAiGpuFaster(context, key, false)
-            return LiteRtBackend(context, path, allowGpu = false)
-        }
-        val cpu = LiteRtBackend(context, path, allowGpu = false)
-        val cpuMs = runCatching { cpu.benchmark() }.getOrNull() ?: Long.MAX_VALUE
-        // GPU берём только при заметном выигрыше: при равных он греет телефон и занимает память зря.
-        val faster = gpuMs < cpuMs * 0.85
-        Prefs.setAiGpuFaster(context, key, faster)
-        if (faster) {
-            runCatching { cpu.close() }
-            return LiteRtBackend(context, path)
-        }
-        Prefs.setAiGpuStatus(context, "GPU на этом телефоне не быстрее CPU (GPU %.1f с, CPU %.1f с)".format(gpuMs / 1000.0, cpuMs / 1000.0))
-        return cpu
     }
 
     /** Выгрузить модель сейчас (сменили файл или настройки, закрывается клавиатура). */

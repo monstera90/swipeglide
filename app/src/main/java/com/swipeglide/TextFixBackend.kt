@@ -2,7 +2,6 @@ package com.swipeglide
 // Версия: 2.6 (18.12)
 
 import android.content.Context
-import android.os.SystemClock
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
@@ -66,20 +65,6 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowGpu: B
             throw e
         }
         return engine
-    }
-
-    /**
-     * Время типового запроса в мс без учёта загрузки модели. Первый прогон прогревает движок (на GPU это компиляция
-     * шейдеров), замеряется второй: так сравнивается то, что человек увидит при обычной работе.
-     */
-    fun benchmark(): Long {
-        val sampler = SamplerConfig(topK = 1, topP = 0.95, temperature = 0.1)
-        val instruction = Prompts.get(context, "fix")
-        val request = "Исправь текст:\n$BENCH_TEXT"
-        ask(instruction, request, sampler)
-        val start = SystemClock.elapsedRealtime()
-        ask(instruction, request, sampler)
-        return SystemClock.elapsedRealtime() - start
     }
 
     override fun fix(text: String): String {
@@ -192,8 +177,5 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowGpu: B
         // Запрос и ответ вместе. Без ограничения движок резервирует контекст на всю длину, заложенную в модели,
         // а на GPU это заметно замедляет каждый запрос. Текст до AI_MAX_CHARS знаков + промпт + ответ укладываются.
         const val MAX_TOKENS = 3072
-
-        const val BENCH_TEXT = "Вчера мы с друзьями ходили в кино, фильм был очень интересный но концовка мне не " +
-            "понравилась. Потом мы зашли в кафе и долго обсуждали сюжет, а домой вернулись уже поздно ночью."
     }
 }
