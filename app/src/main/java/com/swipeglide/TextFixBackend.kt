@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.4 (18.12)
+// Версия: 2.5 (18.12)
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -72,19 +72,24 @@ class LiteRtBackend(private val context: Context, modelPath: String, allowGpu: B
     }
 
     override fun continueText(text: String): String {
-        val temperature = when (Prefs.aiCreativity(context)) {
+        val base = when (Prefs.aiCreativity(context)) {
             0 -> 0.3
             2 -> 0.9
             else -> 0.6
         }
+        val length = Prefs.aiLength(context)
         val turns = turns()
-        // Пустые ответы и ответы на собственный вопрос отбрасываются; даём модели три попытки.
+        // Три попытки. Ответ годится, только если из него выйдет вставка (Continuation.usable): раньше проверялась лишь
+        // непустота, а ответ, повторявший конец текста, пропускался и падал уже при сборке, без повторов.
+        // Температура растёт с каждой попыткой: при низкой одинаковые ответы (часто — сразу конец реплики) повторялись.
+        // Последняя попытка — обычным чатом, даже для Gemma: законченный текст в начале реплики модели она нередко
+        // считает готовым сообщением и сразу заканчивает ход.
         repeat(3) { attempt ->
-            val sampler = SamplerConfig(topK = 20, topP = 0.9, temperature = temperature, seed = attempt)
-            val raw = if (turns == null) askChat(text, sampler)
+            val sampler = SamplerConfig(topK = 20, topP = 0.9, temperature = minOf(base + 0.2 * attempt, 1.1), seed = attempt)
+            val raw = if (turns == null || attempt == 2) askChat(text, sampler)
             else prefill(turns, instruction("continue_raw"), text, sampler).substringBefore('\n')
             val answer = Continuation.dropReply(text, raw)
-            if (answer.isNotEmpty()) return answer
+            if (Continuation.usable(text, answer, length)) return answer
         }
         error("модель не предложила продолжения, попробуйте ещё раз")
     }
