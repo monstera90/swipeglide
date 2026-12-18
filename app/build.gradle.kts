@@ -64,8 +64,10 @@ android {
 }
 
 dependencies {
-    // Локальная нейросеть (модели .litertlm). 0.16.1 собирается с Kotlin 2.2+; 0.17 и новее требуют Kotlin 2.3+.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
-    // Библиотека связи с NPU MediaTek (libLiteRtDispatch_MediaTek.so): без неё Backend.NPU на Dimensity не запустится.
+    // Локальная нейросеть (модели .litertlm). 0.17 и новее требуют Kotlin 2.3+ (версия задана в корневом build.gradle.kts).
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
+    // Библиотеки NPU MediaTek (диспетчер libLiteRtDispatch_MediaTek.so и компилятор libLiteRtCompilerPlugin_MediaTek.so):
+    // без них Backend.NPU на Dimensity не запустится. Версия обязана соответствовать LiteRT внутри litertlm: 0.16.1 с 2.3.2
+    // не совпадали (компилятор NPU падал), 0.18.1 идёт в паре с 2.3.x. Меняя одну из версий, меняйте и вторую.
     implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.2")
 }

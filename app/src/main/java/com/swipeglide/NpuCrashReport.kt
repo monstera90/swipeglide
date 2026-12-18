@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.0 (18.12)
+// Версия: 1.1 (19.12)
 
 import android.app.ActivityManager
 import android.content.Context
@@ -22,7 +22,7 @@ object NpuCrashReport {
     private const val MAX_CHARS = 80_000
 
     /** Версии, под которые собрано приложение (при смене зависимостей в app/build.gradle.kts поправьте и здесь). */
-    private const val VERSIONS = "litertlm-android 0.16.1, litert-npu-runtime-mediatek 2.3.2"
+    private const val VERSIONS = "litertlm-android 0.18.1, litert-npu-runtime-mediatek 2.3.2"
 
     /** Адаптеры NeuroPilot, которые ищет диспетчер LiteRT. */
     private val ADAPTERS = listOf(

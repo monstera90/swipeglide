@@ -1,6 +1,6 @@
 # Нейросеть на NPU (POCO X6 Pro и другие Dimensity)
 
-Версия: 1.3 (18.12)
+Версия: 1.4 (19.12)
 
 ## Что за железо
 
@@ -50,6 +50,15 @@ POCO X6 Pro — это MediaTek Dimensity 8300 Ultra (в системе SoC на
 запись системы о гибели процесса `:npuprobe` (причина, сигнал, на Android 12+ читаемые строки из tombstone: библиотеки и функции) и
 последние строки журнала приложения. На экране «Нейросеть» есть кнопки «Поделиться отчётом» и «Скопировать отчёт».
 Сырой tombstone лежит рядом (`files/npu-tombstone.pb`).
+
+## Версии должны совпадать
+
+Диспетчер и компилятор NPU (`litert-npu-runtime-mediatek`) должны быть той же линейки LiteRT, что и сам движок внутри
+`litertlm-android`. Отчёт о сбое на POCO X6 Pro (18.12) показал падение внутри `libLiteRtCompilerPlugin_MediaTek.so`
+при версиях 0.16.1 + 2.3.2: компилятор вызвал по недопустимому адресу (SEGV_ACCERR) сразу после «Registered 1 transformations».
+Поэтому пара теперь 0.18.1 + 2.3.2. LiteRT-LM 0.17+ несёт метаданные Kotlin 2.4, а встроенный в AGP 9.4 Kotlin 2.2 их не читает:
+в корневом `build.gradle.kts` через `buildscript { classpath(kotlin-gradle-plugin:2.3.21) }` версия Kotlin поднята.
+Плагин `org.jetbrains.kotlin.android` при этом не применяется.
 
 ## Что уже известно о MT6897
 

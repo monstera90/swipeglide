@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.1 (18.12)
+// Версия: 1.2 (19.12)
 
 import android.content.Context
 import android.os.Build
@@ -80,6 +80,11 @@ object NpuSupport {
                 "Имя «$modelName» не похоже на модель для NPU, а компилятора $COMPILER_LIB в приложении нет: нужен файл, " +
                     "скомпилированный заранее под ваш SoC (в имени обычно MediaTek_MT6897)."
             }
+        }
+        val megabytes = ModelStore.file(context).length() / 1_000_000
+        if (!looksLikeNpuModel(modelName) && megabytes > 1500) {
+            lines += "Модель очень большая ($megabytes МБ): компиляция такой модели на телефоне вряд ли завершится. " +
+                "Для NPU лучше небольшая модель, скомпилированная заранее (Gemma 3 270M или 1B)."
         }
         return lines.joinToString("\n")
     }
