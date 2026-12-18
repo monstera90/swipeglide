@@ -1,8 +1,9 @@
-// Версия: 1.2 (17.12)
+// Версия: 2.0 (18.12)
 //! Значки кнопок меню настроек, нарисованные в пикселях (без шрифтов и картинок из ресурсов):
-//! шестерёнка «Настройки клавиатуры» в цветном «эмодзи»-стиле, как у палитры «🎨», и значок
-//! кнопки плавающего режима. Значок плавающего режима показывает, что выбрано: прикреплённая
-//! клавиатура лежит на нижнем краю экрана, плавающая — приподнята, уже и с ручкой сверху.
+//! шестерёнка «Настройки клавиатуры» в цветном «эмодзи»-стиле, кнопка плавающего режима и тонкие
+//! контурные значки остальных кнопок (палитра, слова, буфер обмена, фразы, смайлики, обновление).
+//! Значок плавающего режима один на оба состояния — приподнятая над краем узкая клавиатура с
+//! ручкой сверху; включён режим или нет, видно по подсветке кнопки, а не по картинке.
 //! Каждая функция возвращает квадрат `size`×`size` пикселей ARGB (не премультиплицированных,
 //! по строкам); край сглаживается по расстоянию до контура. От Android не зависит.
 
@@ -134,10 +135,10 @@ pub fn gear(size: usize, ink: u32) -> Vec<i32> {
     canvas.into_pixels()
 }
 
-/// Кнопка плавающего режима: экран телефона и клавиатура на нём цветом `ink`.
-/// `floating` — клавиатура плавающая (приподнята над нижним краем, уже, с ручкой сверху);
-/// иначе она прикреплена: стоит на нижнем краю экрана во всю его ширину.
-pub fn float_toggle(size: usize, floating: bool, ink: u32) -> Vec<i32> {
+/// Кнопка плавающего режима: экран телефона и приподнятая над нижним краем узкая клавиатура
+/// с ручкой сверху цветом `ink`. Значок один на оба состояния режима: включён он или нет,
+/// показывает цвет кнопки (подсвечена — включён).
+pub fn float_toggle(size: usize, ink: u32) -> Vec<i32> {
     let s = size as f32;
     let mut canvas = Canvas::new(size);
     // Контур экрана.
@@ -146,12 +147,8 @@ pub fn float_toggle(size: usize, floating: bool, ink: u32) -> Vec<i32> {
         |x, y| sd_rrect(x, y, 0.5 * s, 0.5 * s, 0.27 * s, 0.38 * s, 0.07 * s).abs() - line / 2.0,
         |_, _| ink,
     );
-    // Панель клавиатуры (доли размера): плавающая меньше и выше, прикреплённая — на нижнем крае.
-    let (x0, y0, x1, y1) = if floating {
-        (0.32f32, 0.45f32, 0.68f32, 0.71f32)
-    } else {
-        (0.26f32, 0.58f32, 0.74f32, 0.85f32)
-    };
+    // Панель клавиатуры (доли размера): узкая и приподнятая над нижним краем экрана.
+    let (x0, y0, x1, y1) = (0.32f32, 0.45f32, 0.68f32, 0.71f32);
     // Клавиши — сетка 4 × 3 внутри панели.
     let cw = (x1 - x0) * s / 4.0;
     let ch = (y1 - y0) * s / 3.0;
@@ -177,12 +174,10 @@ pub fn float_toggle(size: usize, floating: bool, ink: u32) -> Vec<i32> {
         |_, _| ink,
     );
     // Ручка, за которую плавающую панель тянут.
-    if floating {
-        canvas.fill(
-            |x, y| sd_rrect(x, y, 0.5 * s, 0.385 * s, 0.075 * s, 0.016 * s, 0.016 * s),
-            |_, _| ink,
-        );
-    }
+    canvas.fill(
+        |x, y| sd_rrect(x, y, 0.5 * s, 0.385 * s, 0.075 * s, 0.016 * s, 0.016 * s),
+        |_, _| ink,
+    );
     canvas.into_pixels()
 }
 
@@ -313,6 +308,65 @@ pub fn smile(size: usize, ink: u32) -> Vec<i32> {
     canvas.into_pixels()
 }
 
+/// Кнопка «Цвет клавиатуры»: палитра художника — овал с отверстием под большой палец и четырьмя
+/// пятнами краски, тонким контуром цветом `ink`.
+pub fn palette(size: usize, ink: u32) -> Vec<i32> {
+    let s = size as f32;
+    let mut canvas = Canvas::new(size);
+    let half = LINE_HALF * s;
+    canvas.fill(
+        |x, y| {
+            let body = outline(x, y, 0.5 * s, 0.5 * s, 0.39 * s, 0.33 * s, 0.30 * s, half);
+            // Отверстие под палец — кольцо; пятна краски — закрашенные точки чуть толще линии.
+            let thumb = ((x - 0.64 * s).hypot(y - 0.62 * s) - 0.065 * s).abs() - half;
+            let dot = |cx: f32, cy: f32| (x - cx * s).hypot(y - cy * s) - half * 1.45;
+            let paint = dot(0.27, 0.50)
+                .min(dot(0.37, 0.35))
+                .min(dot(0.53, 0.31))
+                .min(dot(0.69, 0.37));
+            body.min(thumb).min(paint)
+        },
+        |_, _| ink,
+    );
+    canvas.into_pixels()
+}
+
+/// Кнопка «Слова» (личный словарь): раскрытая книга — два листа с корешком посередине и по две
+/// строки текста на каждом, тонким контуром цветом `ink`.
+pub fn book(size: usize, ink: u32) -> Vec<i32> {
+    let s = size as f32;
+    let mut canvas = Canvas::new(size);
+    let half = LINE_HALF * s;
+    canvas.fill(
+        |x, y| {
+            lines(
+                x,
+                y,
+                s,
+                &[
+                    // Корешок и левый лист.
+                    (0.50, 0.30, 0.50, 0.80),
+                    (0.50, 0.30, 0.14, 0.22),
+                    (0.14, 0.22, 0.14, 0.70),
+                    (0.14, 0.70, 0.50, 0.80),
+                    // Правый лист.
+                    (0.50, 0.30, 0.86, 0.22),
+                    (0.86, 0.22, 0.86, 0.70),
+                    (0.86, 0.70, 0.50, 0.80),
+                    // Строки текста.
+                    (0.26, 0.40, 0.41, 0.43),
+                    (0.26, 0.54, 0.41, 0.57),
+                    (0.74, 0.40, 0.59, 0.43),
+                    (0.74, 0.54, 0.59, 0.57),
+                ],
+                half,
+            )
+        },
+        |_, _| ink,
+    );
+    canvas.into_pixels()
+}
+
 /// Перечёркивающая линия кнопки «З» (зачёркнутый): горизонтальная плашка `width`×`height` пикселей цветом `ink`
 /// со скруглёнными концами. Рисуется отдельно: комбинирующий знак зачёркивания в шрифтах уезжает от буквы.
 pub fn strike(width: usize, height: usize, ink: u32) -> Vec<i32> {
@@ -345,7 +399,7 @@ mod tests {
     #[test]
     fn icons_are_square_pixel_buffers() {
         assert_eq!(gear(64, INK).len(), 64 * 64);
-        assert_eq!(float_toggle(48, true, INK).len(), 48 * 48);
+        assert_eq!(float_toggle(48, INK).len(), 48 * 48);
         assert!(gear(0, INK).is_empty());
     }
 
@@ -372,27 +426,27 @@ mod tests {
     }
 
     #[test]
-    fn float_toggle_differs_by_state_and_uses_ink_colour() {
-        let docked = float_toggle(80, false, INK);
-        let floating = float_toggle(80, true, INK);
-        assert_ne!(docked, floating);
-        for p in docked.iter().chain(floating.iter()) {
+    fn float_toggle_is_a_raised_panel_with_a_handle_in_ink_colour() {
+        let n = 80;
+        let px = float_toggle(n, INK);
+        assert_eq!(px.len(), n * n);
+        assert_eq!(alpha(px[0]), 0, "углы прозрачны");
+        for p in &px {
             if alpha(*p) == 255 {
                 assert_eq!((*p as u32) & 0x00FF_FFFF, 0x00FF_FFFF, "рисуется только цветом ink");
             }
         }
-        // Прикреплённая клавиатура стоит на нижнем краю экрана, плавающая — выше: под ней пусто.
-        let n = 80;
-        let row = |px: &Vec<i32>, y: usize| (0..n).any(|x| alpha(px[y * n + x]) > 200 && x > n / 3 && x < 2 * n / 3);
-        let low = (0.80 * n as f32) as usize;
-        assert!(row(&docked, low));
-        assert!(!row(&floating, low));
+        // Панель приподнята: у нижнего края экрана под ней пусто, а сверху над ней — ручка.
+        let row = |y: usize| (0..n).any(|x| alpha(px[y * n + x]) > 200 && x > n / 3 && x < 2 * n / 3);
+        assert!(!row((0.80 * n as f32) as usize), "под плавающей панелью пусто");
+        assert!((28..34).any(|y| alpha(px[y * n + n / 2]) > 200), "над панелью ручка");
+        assert!(float_toggle(0, INK).is_empty());
     }
 
     #[test]
-    fn clipboard_and_phrases_icons_use_only_the_ink_colour_and_leave_corners_empty() {
+    fn outline_icons_use_only_the_ink_colour_and_leave_corners_empty() {
         let n = 64;
-        for px in [clipboard(n, INK), phrases(n, INK)] {
+        for px in [clipboard(n, INK), phrases(n, INK), palette(n, INK), book(n, INK)] {
             assert_eq!(px.len(), n * n);
             assert_eq!(alpha(px[0]), 0);
             assert_eq!(alpha(px[n * n - 1]), 0);
@@ -404,7 +458,22 @@ mod tests {
             }
         }
         assert_ne!(clipboard(n, INK), phrases(n, INK));
+        assert_ne!(palette(n, INK), book(n, INK));
         assert!(clipboard(0, INK).is_empty() && phrases(0, INK).is_empty());
+        assert!(palette(0, INK).is_empty() && book(0, INK).is_empty());
+    }
+
+    #[test]
+    fn palette_has_paint_dots_and_a_thumb_hole_and_book_has_a_spine() {
+        let n = 64;
+        let at = |px: &Vec<i32>, fx: f32, fy: f32| alpha(px[(fy * n as f32) as usize * n + (fx * n as f32) as usize]);
+        let pal = palette(n, INK);
+        assert_eq!(at(&pal, 0.27, 0.50), 255, "пятно краски");
+        assert_eq!(at(&pal, 0.64, 0.62), 0, "отверстие под палец пусто");
+        assert_eq!(at(&pal, 0.45, 0.62), 0, "середина палитры пуста");
+        let bk = book(n, INK);
+        assert_eq!(at(&bk, 0.50, 0.55), 255, "корешок");
+        assert_eq!(at(&bk, 0.44, 0.48), 0, "между корешком и строками пусто");
     }
 
     #[test]

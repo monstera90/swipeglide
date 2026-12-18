@@ -1,4 +1,4 @@
-// Версия: 4.1 (18.12)
+// Версия: 4.2 (18.12)
 //! Состояние и логика клавиатуры без зависимостей от Android:
 //! геометрия клавиш, мультитач, Shift (однократный / Caps), переключение
 //! буквы/символы, язык (свайп по пробелу), долгое нажатие («ё», «ъ»),
@@ -521,13 +521,13 @@ impl Keyboard {
     /// Кнопки выпадающего меню: все кнопки меню настроек («🎨», режим, «↕», «⚙», обновление, «📖»)
     /// и стиль нейросети. «↕» в плавающем режиме нет, как и в самом меню.
     fn drop_items(&self) -> Vec<(&'static str, KeyKind)> {
-        let mut items = vec![("🎨", KeyKind::ColorOpen), ("", KeyKind::FloatToggle)];
+        let mut items = vec![("", KeyKind::ColorOpen), ("", KeyKind::FloatToggle)];
         if !self.floating {
             items.push(("↕", KeyKind::ResizeOpen));
         }
         items.push(("⚙", KeyKind::SettingsOpen));
         items.push(("", KeyKind::UpdateOpen));
-        items.push(("📖", KeyKind::WordsOpen));
+        items.push(("", KeyKind::WordsOpen));
         items.push(("Стиль", KeyKind::AiStyle));
         items
     }
@@ -1339,11 +1339,11 @@ impl Keyboard {
                 tools.push(("📋", KeyKind::ClipOpen));
                 tools.push(("📝", KeyKind::TemplateOpen));
             }
-            tools.push(("📖", KeyKind::WordsOpen));
+            tools.push(("", KeyKind::WordsOpen));
             for (col, (label, kind)) in tools.into_iter().enumerate() {
                 out.push(self.menu_tile(bottom, col, label, kind));
             }
-            out.push(self.menu_tile(above, 0, "🎨", KeyKind::ColorOpen));
+            out.push(self.menu_tile(above, 0, "", KeyKind::ColorOpen));
             out.push(self.menu_tile(above, 1, "", KeyKind::FloatToggle));
             // Размер клавиатуры. В плавающем режиме кнопки нет: размер меняют в обычном режиме
             // (он действует и на панель).
@@ -1528,13 +1528,17 @@ impl Keyboard {
         }
     }
 
-    /// Значки поверх кнопок: шестерёнки и кнопка плавающего режима. Квадрат значка — доля `frac`
+    /// Значки поверх кнопок: шестерёнки, палитра, плавающий режим, обновление, слова. Квадрат значка — доля `frac`
     /// меньшей стороны кнопки, по центру; размер и угол целые, чтобы картинка легла на пиксели.
     fn button_icons(&self, palette: &color::Palette) -> Vec<PickerFrame> {
         let mut out = Vec::new();
         for kr in &self.rects {
             let frac = match kr.key.kind {
-                KeyKind::FloatToggle | KeyKind::SettingsOpen | KeyKind::UpdateOpen => 0.86,
+                KeyKind::FloatToggle
+                | KeyKind::SettingsOpen
+                | KeyKind::UpdateOpen
+                | KeyKind::ColorOpen
+                | KeyKind::WordsOpen => 0.86,
                 KeyKind::Settings => 0.62,
                 // В ряду ИИ-кнопок значок помельче: кнопка там уже, чем кнопка меню. В меню те же
                 // кнопки подписаны эмодзи и значка не имеют.
@@ -1549,13 +1553,16 @@ impl Keyboard {
             let n = size as usize;
             let pixels = match kr.key.kind {
                 KeyKind::UpdateOpen => icons::update(n, palette.text),
+                KeyKind::ColorOpen => icons::palette(n, palette.text),
+                KeyKind::WordsOpen => icons::book(n, palette.text),
                 KeyKind::ClipOpen => icons::clipboard(n, palette.text),
                 KeyKind::TemplateOpen => icons::phrases(n, palette.text),
                 KeyKind::AiEmoji => icons::smile(n, palette.text),
                 KeyKind::FloatToggle => {
-                    // Выбранная кнопка подсвечена цветом выделения, значок на ней белый.
+                    // Значок один на оба состояния. Включённый режим — кнопка подсвечена цветом
+                    // выделения, значок на ней белый; выключенный — обычная кнопка.
                     let ink = if self.floating { COLOR_TEXT } else { palette.text };
-                    icons::float_toggle(n, self.floating, ink)
+                    icons::float_toggle(n, ink)
                 }
                 _ => icons::gear(n, palette.text),
             };
@@ -1589,7 +1596,9 @@ impl Keyboard {
             KeyKind::FloatToggle
             | KeyKind::Settings
             | KeyKind::SettingsOpen
-            | KeyKind::UpdateOpen => String::new(),
+            | KeyKind::UpdateOpen
+            | KeyKind::ColorOpen
+            | KeyKind::WordsOpen => String::new(),
             KeyKind::Char => {
                 if self.shift != Shift::Off && !self.symbols {
                     key.label.to_uppercase()
@@ -3552,7 +3561,7 @@ mod tests {
     }
 
     #[test]
-    fn float_toggle_is_a_menu_button_with_state_icon() {
+    fn float_toggle_is_a_menu_button_with_one_icon_and_state_shown_by_highlight() {
         let mut k = kb();
         tap(&mut k, "?123");
         tap(&mut k, "⚙");
@@ -3561,7 +3570,7 @@ mod tests {
         assert!(docked_rect.bottom - docked_rect.top < k.row_height());
         assert!(docked_rect.right - docked_rect.left >= docked_rect.bottom - docked_rect.top);
 
-        // Ни текста рядом, ни «Вкл» / «Выкл»: состояние видно по цвету кнопки и по значку.
+        // Ни текста рядом, ни «Вкл» / «Выкл»: состояние видно по цвету кнопки (значок один).
         let labels: Vec<String> = k.frame().keys.iter().map(|d| d.label.clone()).collect();
         for text in ["Выкл", "Вкл", "Плавающий режим"] {
             assert!(!labels.contains(&text.to_string()), "лишняя подпись: {text}");
@@ -3584,8 +3593,9 @@ mod tests {
             .position(|r| r.key.kind == KeyKind::FloatToggle)
             .unwrap();
         assert_eq!(floating.keys[idx].color, COLOR_KEY_ACCENT, "выбрана — подсвечена");
-        // Значок другой: панель на нём приподнята. Кнопка при смене режима переезжает вместе с
-        // панелью, поэтому значок ищем у её места в своём кадре.
+        // Значок на кнопке есть в обоих состояниях; включённая кнопка подсвечена, значок на ней
+        // белый. Кнопка при смене режима переезжает вместе с панелью, поэтому значок ищем у её
+        // места в своём кадре.
         let icon_of = |f: &Frame, r: Rect| {
             let c = (r.center_x(), r.center_y());
             f.icons
@@ -3597,7 +3607,12 @@ mod tests {
                 .map(|i| i.pixels.clone())
                 .expect("значок кнопки плавающего режима")
         };
-        assert_ne!(icon_of(&docked, docked_rect), icon_of(&floating, floating_rect));
+        assert!(!icon_of(&docked, docked_rect).is_empty());
+        let lit = icon_of(&floating, floating_rect);
+        assert!(lit.iter().any(|p| ((*p as u32) >> 24) == 255));
+        for p in lit.iter().filter(|p| ((**p as u32) >> 24) == 255) {
+            assert_eq!((*p as u32) & 0x00FF_FFFF, COLOR_TEXT & 0x00FF_FFFF, "на подсветке значок белый");
+        }
     }
 
     fn tap_kind(k: &mut Keyboard, kind: KeyKind) -> Vec<Effect> {
@@ -3647,9 +3662,9 @@ mod tests {
         for text in ["Настройки клавиатуры", "Цвет клавиатуры", "Плавающий режим", "Размер клавиатуры"] {
             assert!(!labels.contains(&text.to_string()), "лишняя подпись: {text}");
         }
-        // Палитру «🎨» рисует шрифт, шестерёнку, плавающий режим и проверку обновлений — значки.
-        assert!(labels.contains(&"🎨".to_string()));
-        assert_eq!(f.icons.len(), 3);
+        // Палитра, шестерёнка, плавающий режим, обновление и слова — значки, а не подписи-эмодзи.
+        assert!(!labels.contains(&"🎨".to_string()) && !labels.contains(&"📖".to_string()));
+        assert_eq!(f.icons.len(), 5);
         for i in &f.icons {
             assert!(i.width > 0 && i.pixels.len() == i.width * i.height);
         }
@@ -3718,9 +3733,9 @@ mod tests {
         // Ряд настройки — прямо над рядом с «←», кнопка последняя в нём.
         assert!(update.left > settings.right && (update.top - toggle.top).abs() < 1e-3);
         assert!(update.bottom <= back.top + 1e-3);
-        // Без подписи: значок (шестерёнка, плавающий режим и загрузка — три значка).
+        // Без подписи: значок (палитра, плавающий режим, шестерёнка, загрузка и слова — пять значков).
         let f = k.frame();
-        assert_eq!(f.icons.len(), 3);
+        assert_eq!(f.icons.len(), 5);
         assert!(f.keys.iter().all(|d| d.label != "Проверить обновления"));
 
         let fx = tap_kind(&mut k, KeyKind::UpdateOpen);
