@@ -1,4 +1,4 @@
-// Версия: 2.2 (17.12)
+// Версия: 2.3 (18.12)
 //! Раскладки клавиатуры.
 
 /// Язык раскладки. Код (`code`) общий с Kotlin: 0 — русский, 1 — English.
@@ -101,8 +101,12 @@ pub enum KeyKind {
     AiTask,
     /// Кнопка «🙂»: расставить смайлики в тексте поля.
     AiEmoji,
-    /// Дополнительный ряд: переключить стиль нейросети по кругу.
+    /// Дополнительный ряд: переключить стиль нейросети по кругу (кнопка лежит в выпадающем меню).
     AiStyle,
+    /// Дополнительный ряд, крайняя справа: переключить загруженную модель нейросети по кругу.
+    ModelNext,
+    /// Дополнительный ряд, вторая справа: выпадающее меню с кнопками меню настроек.
+    MenuDrop,
     /// Дополнительный ряд: пока не занятая кнопка.
     Stub,
     /// «Aa»: открыть или закрыть ряд кнопок оформления.
@@ -178,11 +182,12 @@ fn bottom_row(toggle_label: &str, toggle_kind: KeyKind) -> Vec<Key> {
 
 /// Дополнительный ряд над клавиатурой: столько кнопок, сколько в верхнем ряду русской раскладки.
 /// Слева — экран нейросети, продолжение, исправление и смайлики; следом буфер обмена и частые
-/// фразы (шаблоны); справа — переписать, дописать задачу и стиль (она чуть шире: на ней название
-/// стиля). Новые функции занимают места заглушек.
+/// фразы (шаблоны) и «Aa»; дальше переписать и дописать задачу. Вторая справа — «≡»: выпадающее
+/// меню с кнопками меню настроек (палитра, режим, размер, настройки, обновление, слова) и стилем
+/// нейросети. Крайняя справа (она чуть шире: на ней номер модели) переключает загруженные модели
+/// нейросети по кругу.
 pub fn extra_row() -> Vec<Key> {
-    let count = letters_ru()[0].len();
-    let mut row = vec![
+    vec![
         Key::new("AI", KeyKind::AiOpen, 1.0),
         Key::new("→", KeyKind::AiContinue, 1.0),
         Key::new("✓", KeyKind::AiFix, 1.0),
@@ -192,14 +197,11 @@ pub fn extra_row() -> Vec<Key> {
         Key::new("", KeyKind::ClipOpen, 1.0),
         Key::new("", KeyKind::TemplateOpen, 1.0),
         Key::new("Aa", KeyKind::FormatOpen, 1.0),
-    ];
-    row.resize(count - 3, Key::new("", KeyKind::Stub, 1.0));
-    row.extend([
         Key::new("↻", KeyKind::AiRewrite, 1.0),
         Key::new("✍", KeyKind::AiTask, 1.0),
-        Key::new("Стиль", KeyKind::AiStyle, 1.4),
-    ]);
-    row
+        Key::new("≡", KeyKind::MenuDrop, 1.0),
+        Key::new("Модель", KeyKind::ModelNext, 1.4),
+    ]
 }
 
 /// Дополнительный ряд на раскладке цифр и знаков (вместо ряда ИИ-кнопок):
@@ -357,17 +359,25 @@ mod tests {
         assert_eq!(pos(KeyKind::ClipOpen), pos(KeyKind::AiEmoji) + 1);
         assert_eq!(pos(KeyKind::TemplateOpen), pos(KeyKind::ClipOpen) + 1);
         assert!(pos(KeyKind::TemplateOpen) < pos(KeyKind::AiRewrite));
-        // Ни одна из прежних кнопок не потерялась.
+        // Ни одна из прежних кнопок ряда не потерялась (стиль переехал в выпадающее меню).
         for kind in [
             KeyKind::AiOpen,
             KeyKind::AiContinue,
             KeyKind::AiFix,
             KeyKind::AiRewrite,
             KeyKind::AiTask,
-            KeyKind::AiStyle,
         ] {
             assert!(row.iter().any(|k| k.kind == kind), "нет {:?}", kind);
         }
+    }
+
+    #[test]
+    fn extra_row_ends_with_dropdown_and_model_buttons() {
+        let row = extra_row();
+        let n = row.len();
+        assert_eq!(row[n - 1].kind, KeyKind::ModelNext);
+        assert_eq!(row[n - 2].kind, KeyKind::MenuDrop);
+        assert!(row[n - 1].weight > row[n - 2].weight);
     }
 
     #[test]

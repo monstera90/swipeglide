@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 4.6 (17.12)
+// Версия: 4.7 (18.12)
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -28,7 +28,7 @@ import android.view.inputmethod.InputContentInfo
  * Логика в Rust; Rust вызывает отсюда [commit], [commitSpaced], [commitGlide], [deleteWord], [sendKey], [editorAction], [onLangChanged],
  * [wordBeforeCursor], [onUserWordsChanged],
  * [onFloatingChanged], [onFloatMoved], [openSettings], [openWords], [checkForUpdate], [onColorChanged], [onScaleChanged],
- * [onAiFix], [onAiContinue], [onAiRewrite], [onAiTask], [onAiEmoji], [onAiStyle], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit], [onTemplateAdd] и [onFormat].
+ * [onAiFix], [onAiContinue], [onAiRewrite], [onAiTask], [onAiEmoji], [onAiStyle], [onModelNext], [onClipPaste], [onClipDelete], [onClipClear], [onTemplatePaste], [onTemplateEdit], [onTemplateAdd] и [onFormat].
  *
  * Буфер обмена (кнопка «📋» в меню): сервис следит за системным буфером и запоминает последние 10 записей —
  * текст и картинки ([clipboard]); панель с карточками рисуют Rust и [ClipboardPanel].
@@ -85,6 +85,10 @@ class SwipeGlideService : InputMethodService() {
             Native.setAiStyle(Prefs.aiStyle(this))
             keyboard?.invalidate()
         }
+        if (key == "ai_model_active") {
+            syncModel()
+            keyboard?.invalidate()
+        }
         if (key == Prefs.KEY_COLOR) {
             Native.setColor(Prefs.color(this))
             keyboard?.invalidate()
@@ -134,6 +138,7 @@ class SwipeGlideService : InputMethodService() {
         Native.setScale(Prefs.scale(this))
         Native.setExtraRow(Prefs.extraRow(this))
         Native.setAiStyle(Prefs.aiStyle(this))
+        syncModel()
         keyboard = view
         Native.setClipCount(clipboard.size())
         Native.setTmplCount(templates.size())
@@ -149,6 +154,8 @@ class SwipeGlideService : InputMethodService() {
         // Высоту ниже пересчитает onLayoutModeChanged.
         Native.setExtraRow(Prefs.extraRow(this))
         Native.setAiStyle(Prefs.aiStyle(this))
+        // Модели могли добавить или удалить на экране «Нейросеть», пока клавиатура была скрыта.
+        syncModel()
         // Режим и положение панели могли измениться, пока клавиатура была скрыта.
         val modeChanged = Native.setFloating(Prefs.floating(this))
         val posChanged = Native.setFloatPos(Prefs.floatX(this), Prefs.floatY(this))
@@ -582,6 +589,35 @@ class SwipeGlideService : InputMethodService() {
         }
     }
 
+    /** Подпись крайней кнопки ряда: какая по счёту модель выбрана и сколько их загружено. */
+    private fun syncModel() {
+        val models = ModelStore.list(this)
+        val active = ModelStore.active(this)
+        Native.setModel(models.indexOfFirst { it.name == active }.coerceAtLeast(0), models.size)
+    }
+
+    /** Крайняя кнопка ряда (вызывается из Rust): следующая загруженная модель по кругу. */
+    fun onModelNext() {
+        val models = ModelStore.list(this)
+        if (models.isEmpty()) {
+            Native.setModel(0, 0)
+            keyboard?.invalidate()
+            showToast("Моделей нет: добавьте её на экране «Нейросеть».")
+            return
+        }
+        if (AiFixer.busy) {
+            showToast("Нейросеть занята: модель можно сменить, когда она закончит.", long = false)
+            return
+        }
+        val current = models.indexOfFirst { it.name == ModelStore.active(this) }.coerceAtLeast(0)
+        val next = (current + 1) % models.size
+        ModelStore.setActive(this, models[next].name)
+        Native.setModel(next, models.size)
+        keyboard?.invalidate()
+        val note = if (models.size == 1) " (она одна)" else ""
+        showToast("Модель: ${models[next].name}$note", long = false)
+    }
+
     /** Кнопка стиля (вызывается из Rust): запоминаем выбор и называем стиль целиком. */
     fun onAiStyle(code: Int) {
         Prefs.setAiStyle(this, code)
@@ -593,7 +629,7 @@ class SwipeGlideService : InputMethodService() {
     fun onAiRewrite() {
         val style = Prefs.aiStyle(this)
         if (style == 0) {
-            showToast("Сначала выберите стиль крайней кнопкой справа.", long = false)
+            showToast("Сначала выберите стиль: кнопка «≡» → «Стиль».", long = false)
             return
         }
         if (!aiReady()) return

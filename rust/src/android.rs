@@ -1,4 +1,4 @@
-// Версия: 3.4 (17.12)
+// Версия: 3.5 (18.12)
 //! JNI-слой: Kotlin-оболочки (Service / View) вызывают функции отсюда.
 //! Состояние клавиатуры живёт здесь, в одном экземпляре на процесс.
 //! Все вызовы приходят из главного потока приложения.
@@ -183,6 +183,9 @@ fn run_effects(env: &mut JNIEnv, service: &GlobalRef, view: &GlobalRef, effects:
                 .map(|_| ()),
             Effect::AiStyle(style) => env
                 .call_method(service, "onAiStyle", "(I)V", &[JValue::Int(style)])
+                .map(|_| ()),
+            Effect::ModelNext => env
+                .call_method(service, "onModelNext", "()V", &[])
                 .map(|_| ()),
             Effect::Format(bit) => env
                 .call_method(service, "onFormat", "(I)V", &[JValue::Int(bit.into())])
@@ -446,6 +449,22 @@ pub extern "system" fn Java_com_swipeglide_Native_setFormat(
     guard((), || {
         if let Some(ui) = lock().as_mut() {
             ui.kb.set_format(mask as u8);
+        }
+    })
+}
+
+/// Загруженные модели нейросети для подписи крайней кнопки дополнительного ряда:
+/// номер выбранной (с нуля) и сколько их всего.
+#[no_mangle]
+pub extern "system" fn Java_com_swipeglide_Native_setModel(
+    _env: JNIEnv,
+    _class: JClass,
+    index: jint,
+    count: jint,
+) {
+    guard((), || {
+        if let Some(ui) = lock().as_mut() {
+            ui.kb.set_model(index.max(0) as usize, count.max(0) as usize);
         }
     })
 }

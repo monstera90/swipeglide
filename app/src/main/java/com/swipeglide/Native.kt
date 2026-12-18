@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.4 (17.12)
+// Версия: 2.5 (18.12)
 
 import android.graphics.Canvas
 
@@ -30,6 +30,9 @@ object Native {
 
     /** Стиль нейросети (Prefs.aiStyle) для подписи кнопки дополнительного ряда. */
     @JvmStatic external fun setAiStyle(style: Int)
+
+    /** Загруженные модели нейросети для подписи крайней кнопки ряда: номер выбранной (с нуля) и сколько их. */
+    @JvmStatic external fun setModel(index: Int, count: Int)
 
     // Включённое оформление текста (биты), для подсветки кнопок.
     @JvmStatic external fun setFormat(mask: Int)
