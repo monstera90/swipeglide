@@ -1,7 +1,8 @@
 package com.swipeglide
-// Версия: 2.9 (19.12)
+// Версия: 3.0 (19.12)
 
 import android.content.Context
+import android.os.SystemClock
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
@@ -43,6 +44,45 @@ class LiteRtBackend(
     mode: Int = Prefs.aiBackend(context),
     private val cpuFallback: Boolean = true,
 ) : TextFixBackend {
+
+    /** Диагностика запроса: вызовы модели, знаки в промпте и ответе, время самой модели (без разбора ответа). */
+    class Stats {
+        var calls = 0
+        var promptChars = 0
+        var answerChars = 0
+        var ms = 0L
+
+        fun reset() {
+            calls = 0
+            promptChars = 0
+            answerChars = 0
+            ms = 0L
+        }
+
+        fun describe(): String {
+            if (calls == 0) return ""
+            val sec = ms / 1000.0
+            val rate = if (ms > 0) answerChars * 1000.0 / ms else 0.0
+            return "Вызовов модели: $calls; промпт $promptChars зн., ответ $answerChars зн.; " +
+                "модель считала %.1f с (%.1f зн./с).".format(sec, rate)
+        }
+    }
+
+    val stats = Stats()
+
+    private fun measured(promptChars: Int, block: () -> String): String {
+        val began = SystemClock.elapsedRealtime()
+        var answer = ""
+        try {
+            answer = block()
+            return answer
+        } finally {
+            stats.calls++
+            stats.promptChars += promptChars
+            stats.answerChars += answer.length
+            stats.ms += SystemClock.elapsedRealtime() - began
+        }
+    }
 
     /** На чём модель действительно считается: 0 — CPU (в том числе после отката), 1 — GPU, 2 — NPU. */
     var accelerator = 0
@@ -211,8 +251,10 @@ class LiteRtBackend(
         val draft = text.replace(turns.start, "").replace(turns.end, "")
         val prompt = "${turns.start}user\n$instruction${turns.end}\n${turns.start}model\n$draft"
         // Session не накладывает чат-шаблон: модель получает строку как есть.
-        val answer = engine.createSession(SessionConfig(samplerConfig = sampler)).use {
-            it.generateContent(listOf(InputData.Text(prompt)))
+        val answer = measured(prompt.length) {
+            engine.createSession(SessionConfig(samplerConfig = sampler)).use {
+                it.generateContent(listOf(InputData.Text(prompt)))
+            }
         }
         return answer.substringBefore(turns.end).trimStart()
     }
@@ -234,7 +276,9 @@ class LiteRtBackend(
     // На каждый запрос — новый разговор: прошлые тексты модель не помнит.
     private fun ask(instruction: String, request: String, sampler: SamplerConfig): String {
         val config = ConversationConfig(systemInstruction = Contents.of(instruction), samplerConfig = sampler)
-        return engine.createConversation(config).use { it.sendMessage(request).toString() }
+        return measured(instruction.length + request.length) {
+            engine.createConversation(config).use { it.sendMessage(request).toString() }
+        }
     }
 
     override fun close() = engine.close()

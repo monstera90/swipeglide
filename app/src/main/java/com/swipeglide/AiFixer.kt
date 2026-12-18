@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.12 (19.12)
+// Версия: 1.13 (19.12)
 
 import android.content.Context
 import android.os.Handler
@@ -44,6 +44,7 @@ object AiFixer {
     @Volatile private var bgSince = 0L
     @Volatile private var lastNote = ""
     @Volatile private var bgNote = ""
+    @Volatile private var detail = ""
 
     fun stage(text: String) {
         stageText = text
@@ -66,6 +67,7 @@ object AiFixer {
         if (stageText.isNotEmpty()) lines += "⏳ $stageText — ${clock(now - stageSince)}"
         if (bgText.isNotEmpty()) lines += "⏳ В фоне: $bgText — ${clock(now - bgSince)}"
         if (lastNote.isNotEmpty()) lines += lastNote
+        if (detail.isNotEmpty()) lines += detail
         if (bgNote.isNotEmpty()) lines += bgNote
         return lines.joinToString("\n")
     }
@@ -106,6 +108,7 @@ object AiFixer {
             var loadMs = 0L
             var jobMs = 0L
             var where = "CPU"
+            detail = ""
             val started = SystemClock.elapsedRealtime()
             // Throwable: сюда же попадают нехватка памяти и отсутствие библиотеки для процессора.
             val result = runCatching {
@@ -129,6 +132,7 @@ object AiFixer {
                 // CPU уже готов и сейчас начнёт считать: самое время грузить GPU в фоне.
                 if (auto && model is LiteRtBackend && !model.accelerated) startWarming(context, path)
                 // Падение драйвера NPU посреди расчёта не перехватить: метка остаётся, и NPU больше не пробуется.
+                (model as? LiteRtBackend)?.stats?.reset()
                 val guardNpu = model is LiteRtBackend && model.accelerator == 2
                 if (guardNpu) Prefs.setNpuGuard(context, true)
                 try {
@@ -155,6 +159,7 @@ object AiFixer {
                     }
                 } finally {
                     jobMs = SystemClock.elapsedRealtime() - jobStart
+                    detail = (backend as? LiteRtBackend)?.stats?.describe().orEmpty()
                     if (guardNpu) Prefs.setNpuGuard(context, false)
                 }
             }
