@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 2.7 (18.12)
+// Версия: 2.8 (18.12)
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -99,7 +99,7 @@ class AiModelActivity : Activity() {
         ) { Prefs.setAiIdleMinutes(this, minutes[it]) }
 
         column.addView(CheckBox(this).apply {
-            text = "Считать на GPU (быстрее, но работает не на всех устройствах)"
+            text = "Считать на GPU (при первом запросе приложение само сравнит скорость с CPU и выберет быстрее)"
             isChecked = Prefs.aiGpu(this@AiModelActivity)
             setOnCheckedChangeListener { _, on ->
                 Prefs.setAiGpu(this@AiModelActivity, on)

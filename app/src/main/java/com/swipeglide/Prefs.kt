@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.13 (18.12)
+// Версия: 1.14 (18.12)
 
 import android.content.ComponentName
 import android.content.Context
@@ -81,7 +81,7 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("ai_gpu", false)
 
     fun setAiGpu(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("ai_gpu", enabled).putString("ai_gpu_status", "").apply()
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("ai_gpu", enabled).putString("ai_gpu_status", "").remove("ai_gpu_verdict").apply()
     }
 
     /** Чем кончился последний запуск модели на GPU: «ok» — считает на GPU, иначе причина отказа; пусто — ещё не пробовали. */
@@ -90,6 +90,26 @@ object Prefs {
 
     fun setAiGpuStatus(context: Context, status: String) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString("ai_gpu_status", status).apply()
+    }
+
+    /**
+     * Итог замера GPU против CPU для модели [model] («имя:размер»): true — GPU быстрее, false — медленнее,
+     * null — замера ещё не было (или модель другая). Сбрасывается при переключении галочки GPU.
+     */
+    fun aiGpuFaster(context: Context, model: String): Boolean? {
+        val value = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("ai_gpu_verdict", "") ?: ""
+        val (saved, verdict) = value.substringBeforeLast('|', "") to value.substringAfterLast('|', "")
+        if (saved != model) return null
+        return when (verdict) {
+            "gpu" -> true
+            "cpu" -> false
+            else -> null
+        }
+    }
+
+    fun setAiGpuFaster(context: Context, model: String, faster: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putString("ai_gpu_verdict", model + "|" + if (faster) "gpu" else "cpu").apply()
     }
 
     /** Стиль нейросети: 0 — как у автора, 1 — разговорный, 2 — официальный, 3 — литературный. */
