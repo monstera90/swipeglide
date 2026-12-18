@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 1.1 (18.12)
+// Версия: 1.2 (18.12)
 
 import android.content.ClipboardManager
 import android.content.Context
@@ -191,6 +191,8 @@ class PanelOverlay(private val service: SwipeGlideService) {
             }
             // Раскрытое поле всегда на виду.
             editCard?.let { card -> scrollView.scrollTo(0, (card.top - dp(4)).coerceAtLeast(0)) }
+            // Буфер длиннее экрана: сразу виден его низ — самые новые записи.
+            if (kind == Kind.CLIPBOARD) scrollView.scrollTo(0, content.height)
         }
     }
 
@@ -235,7 +237,9 @@ class PanelOverlay(private val service: SwipeGlideService) {
             root.addView(hintCard(colors, "Здесь будут последние ${ClipboardStore.MAX} скопированных текстов и картинок."))
             return
         }
-        for (i in entries.indices) {
+        // Сверху самая старая запись, внизу самая новая (у большого пальца): идём с конца списка.
+        // Номер записи для вставки и удаления остаётся прежним (0 — самая новая).
+        for (i in entries.indices.reversed()) {
             val entry = entries[i]
             val card = if (entry.isImage) imageCard(colors, entry) else textCard(colors, entry.text.orEmpty())
             card.setOnClickListener {
