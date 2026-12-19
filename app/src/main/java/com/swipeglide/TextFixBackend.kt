@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.2 (19.12)
+// Версия: 3.3 (19.12)
 
 import android.content.Context
 import android.os.SystemClock
@@ -252,10 +252,27 @@ class LiteRtBackend(
     // Одного этого мало: после «?» реплика модели читается как начало ответа. Поэтому перед ней идут образцы, то есть
     // прошлые реплики модели [shots], где она сама задаёт вопрос и сама же продолжает своё сообщение, не отвечая.
     private fun prefill(turns: Turns, instruction: String, text: String, sampler: SamplerConfig, shots: List<String> = emptyList()): String {
-        val draft = text.replace(turns.start, "").replace(turns.end, "")
+        var draft = text.replace(turns.start, "").replace(turns.end, "")
+        // Запрос и ответ вместе должны уместиться в MAX_TOKENS: сверх этого движок отказывает, а на устройстве это может
+        // оборвать процесс клавиатуры. Поэтому образцы берутся лишь пока есть место, а слишком длинный текст
+        // обрезается с начала (дописывается всё равно его конец).
+        val markup = 4 * (turns.start.length + turns.end.length) + 16
+        var room = PROMPT_CHARS - instruction.length - markup - draft.length
+        if (room < 0) {
+            val tail = draft.takeLast(maxOf(draft.length + room, 200))
+            draft = tail.substringAfter(' ', tail).trimStart()
+            room = 0
+        }
+        val chosen = ArrayList<String>()
+        for (shot in shots) {
+            val cost = shot.length + 2 * (turns.start.length + turns.end.length) + NEXT.length + 16
+            if (cost > room) break
+            room -= cost
+            chosen += shot
+        }
         val prompt = StringBuilder()
         prompt.append(turns.start).append("user\n").append(instruction).append(turns.end).append('\n')
-        for (shot in shots) {
+        for (shot in chosen) {
             prompt.append(turns.start).append("model\n").append(shot).append(turns.end).append('\n')
             prompt.append(turns.start).append("user\n").append(NEXT).append(turns.end).append('\n')
         }
@@ -301,11 +318,14 @@ class LiteRtBackend(
         // Просьба между образцами: что именно просили, неважно, важна лишь разметка «реплика пользователя — реплика модели».
         private const val NEXT = "Ещё одно."
 
+        // Сколько знаков может занять весь запрос (инструкция, образцы, текст автора): остальное из MAX_TOKENS — ответу.
+        private const val PROMPT_CHARS = 4600
+
         // Образцы для «→»: целое сообщение автора, где после вопроса он сам продолжает мысль. Среди них вопрос, который
         // звучит как обращение к помощнику: именно на такие модель норовит ответить.
         private val CONTINUE_SHOTS = listOf(
             "Как дела? Давно тебя не слышно, расскажи, что нового.",
-            "Как удалить профили других пользователей в Windows 11? Мне нужно оставить на компьютере только мою учётную запись, остальные больше не нужны.",
+            "Как перенести контакты со старого телефона на новый? Старый уже не включается, но карта памяти цела.",
             "Привет! Я сегодня задержусь, начинайте без меня и не ждите.",
             "Где лучше купить зимние шины? Хочу взять недорогие, но чтобы не шумели на трассе.",
         )
@@ -314,8 +334,8 @@ class LiteRtBackend(
         private val TASK_SHOTS = listOf(
             "Сделай в приложении кнопку экспорта заметок в файл. В файл должны попадать заголовок, текст и дата изменения " +
                 "каждой заметки. После сохранения покажи сообщение с именем файла, а если сохранить не удалось, объясни причину.",
-            "Как удалить профили других пользователей в Windows 11 на ARM? Нужна пошаговая инструкция для обычного " +
-                "пользователя без доменных прав. Отдельно опиши, что станет с файлами удаляемых профилей и как сохранить их заранее.",
+            "Как настроить автоматическое резервное копирование фото с телефона на компьютер? Нужна понятная инструкция " +
+                "без платных сервисов. Отдельно напиши, как проверить, что копии действительно появились, и что делать, если место кончится.",
             "Нужно, чтобы клавиатура запоминала последние десять скопированных сообщений. Показывай их списком над клавишами, " +
                 "по нажатию вставляй текст в поле. Если сообщение уже есть в списке, не дублируй его.",
         )
