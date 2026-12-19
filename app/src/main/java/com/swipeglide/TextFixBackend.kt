@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.0 (19.12)
+// Версия: 3.1 (19.12)
 
 import android.content.Context
 import android.os.SystemClock
@@ -193,8 +193,8 @@ class LiteRtBackend(
         repeat(3) { attempt ->
             val sampler = SamplerConfig(topK = 20, topP = 0.9, temperature = minOf(base + 0.2 * attempt, 1.1), seed = attempt)
             val raw = if (turns == null || attempt == 2) askChat(text, sampler)
-            else prefill(turns, instruction("continue_raw"), text, sampler).substringBefore('\n')
-            val answer = Continuation.dropReply(text, raw)
+            else prefill(turns, instruction("continue_raw") + "\n" + Continuation.NOT_REPLY, text, sampler).substringBefore('\n')
+            val answer = Continuation.dropReply(text, raw, assistant = true)
             if (Continuation.usable(text, answer, length)) return answer
         }
         error("модель не предложила продолжения, попробуйте ещё раз")
