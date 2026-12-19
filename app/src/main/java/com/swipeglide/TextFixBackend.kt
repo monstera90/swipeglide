@@ -1,5 +1,5 @@
 package com.swipeglide
-// Версия: 3.1 (19.12)
+// Версия: 3.2 (19.12)
 
 import android.content.Context
 import android.os.SystemClock
@@ -193,7 +193,8 @@ class LiteRtBackend(
         repeat(3) { attempt ->
             val sampler = SamplerConfig(topK = 20, topP = 0.9, temperature = minOf(base + 0.2 * attempt, 1.1), seed = attempt)
             val raw = if (turns == null || attempt == 2) askChat(text, sampler)
-            else prefill(turns, instruction("continue_raw") + "\n" + Continuation.NOT_REPLY, text, sampler).substringBefore('\n')
+            else prefill(turns, instruction("continue_raw") + "\n" + Continuation.NOT_REPLY, text, sampler, CONTINUE_SHOTS)
+                .substringBefore('\n')
             val answer = Continuation.dropReply(text, raw, assistant = true)
             if (Continuation.usable(text, answer, length)) return answer
         }
@@ -214,9 +215,10 @@ class LiteRtBackend(
             val raw = if (turns == null) {
                 ask(Prompts.get(context, "task"), "Задача: $text\nДополнение:", sampler)
             } else {
-                prefill(turns, Prompts.get(context, "task_raw"), text, sampler).substringBefore("\n\n")
+                prefill(turns, Prompts.get(context, "task_raw") + "\n" + Continuation.NOT_REPLY, text, sampler, TASK_SHOTS)
+                    .substringBefore("\n\n")
             }
-            val answer = Continuation.dropReply(text, raw)
+            val answer = Continuation.dropReply(text, raw, assistant = true)
             if (answer.isNotEmpty()) return TaskReply(answer, turns != null)
         }
         error("модель не предложила дополнения, попробуйте ещё раз")
@@ -247,13 +249,21 @@ class LiteRtBackend(
             .joinToString("\n") { Prompts.get(context, it) }
 
     // Текст автора кладём в начало незакрытой реплики модели: она дописывает его, а не отвечает.
-    private fun prefill(turns: Turns, instruction: String, text: String, sampler: SamplerConfig): String {
+    // Одного этого мало: после «?» реплика модели читается как начало ответа. Поэтому перед ней идут образцы, то есть
+    // прошлые реплики модели [shots], где она сама задаёт вопрос и сама же продолжает своё сообщение, не отвечая.
+    private fun prefill(turns: Turns, instruction: String, text: String, sampler: SamplerConfig, shots: List<String> = emptyList()): String {
         val draft = text.replace(turns.start, "").replace(turns.end, "")
-        val prompt = "${turns.start}user\n$instruction${turns.end}\n${turns.start}model\n$draft"
+        val prompt = StringBuilder()
+        prompt.append(turns.start).append("user\n").append(instruction).append(turns.end).append('\n')
+        for (shot in shots) {
+            prompt.append(turns.start).append("model\n").append(shot).append(turns.end).append('\n')
+            prompt.append(turns.start).append("user\n").append(NEXT).append(turns.end).append('\n')
+        }
+        prompt.append(turns.start).append("model\n").append(draft)
         // Session не накладывает чат-шаблон: модель получает строку как есть.
         val answer = measured(prompt.length) {
             engine.createSession(SessionConfig(samplerConfig = sampler)).use {
-                it.generateContent(listOf(InputData.Text(prompt)))
+                it.generateContent(listOf(InputData.Text(prompt.toString())))
             }
         }
         return answer.substringBefore(turns.end).trimStart()
@@ -287,5 +297,27 @@ class LiteRtBackend(
         // Запрос и ответ вместе. Без ограничения движок резервирует контекст на всю длину, заложенную в модели,
         // а на GPU это заметно замедляет каждый запрос. Текст до AI_MAX_CHARS знаков + промпт + ответ укладываются.
         const val MAX_TOKENS = 3072
+
+        // Просьба между образцами: что именно просили, неважно, важна лишь разметка «реплика пользователя — реплика модели».
+        private const val NEXT = "Ещё одно."
+
+        // Образцы для «→»: целое сообщение автора, где после вопроса он сам продолжает мысль. Среди них вопрос, который
+        // звучит как обращение к помощнику: именно на такие модель норовит ответить.
+        private val CONTINUE_SHOTS = listOf(
+            "Как дела? Давно тебя не слышно, расскажи, что нового.",
+            "Как удалить профили других пользователей в Windows 11? Мне нужно оставить на компьютере только мою учётную запись, остальные больше не нужны.",
+            "Привет! Я сегодня задержусь, начинайте без меня и не ждите.",
+            "Где лучше купить зимние шины? Хочу взять недорогие, но чтобы не шумели на трассе.",
+        )
+
+        // Образцы для «✍»: постановка задачи, которую автор доводит до конца сам, в том числе начатая вопросом.
+        private val TASK_SHOTS = listOf(
+            "Сделай в приложении кнопку экспорта заметок в файл. В файл должны попадать заголовок, текст и дата изменения " +
+                "каждой заметки. После сохранения покажи сообщение с именем файла, а если сохранить не удалось, объясни причину.",
+            "Как удалить профили других пользователей в Windows 11 на ARM? Нужна пошаговая инструкция для обычного " +
+                "пользователя без доменных прав. Отдельно опиши, что станет с файлами удаляемых профилей и как сохранить их заранее.",
+            "Нужно, чтобы клавиатура запоминала последние десять скопированных сообщений. Показывай их списком над клавишами, " +
+                "по нажатию вставляй текст в поле. Если сообщение уже есть в списке, не дублируй его.",
+        )
     }
 }
